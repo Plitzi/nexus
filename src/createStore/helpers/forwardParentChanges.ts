@@ -1,4 +1,4 @@
-import { FirstFailure } from './Subscribers';
+import { FirstFailure, NO_ERROR } from './Subscribers';
 import getByPath from '../../helpers/getByPath';
 
 import type PathTrie from './PathTrie';
@@ -34,37 +34,35 @@ export function forwardParentChanges<TState extends object>(
 
     const path = changedPath as PathOf<TState> | undefined;
     // With no `onError` to take it a failure is raised, but only once everyone was told: the first one, at the end.
-    const failure = new FirstFailure();
-    const report = (err: unknown, phase: 'notify' | 'onChange'): void =>
-      failure.run(() => reportError(err, phase, path));
+    let failure: FirstFailure | undefined;
+    const route = (err: unknown, phase: 'notify' | 'onChange'): void => {
+      if (err !== NO_ERROR) {
+        failure ??= new FirstFailure();
+        failure.run(() => reportError(err, phase, path));
+      }
+    };
 
-    listeners.forEach(
-      listener => listener(changedPath),
-      err => report(err, 'notify')
-    );
-
+    route(listeners.tell(changedPath), 'notify');
     if (pathListeners.size > 0) {
-      pathListeners.forEachAffected(
-        changedPath,
-        listener => listener(changedPath),
-        err => report(err, 'notify')
-      );
+      pathListeners.walkAffected(changedPath, subs => route(subs.tell(changedPath), 'notify'));
     }
 
     if (changeListeners.length > 0) {
       const next = getState();
       const prev = prevMerged ?? next;
-      const prevValue = path === undefined ? prev : getByPath(prev, path);
-      const nextValue = path === undefined ? next : getByPath(next, path);
-      const change = { path, prev, next, prevValue, nextValue };
+      // Of no path, the whole state.
+      const change = {
+        path,
+        prev,
+        next,
+        prevValue: getByPath(prev, path as PathOf<TState>),
+        nextValue: getByPath(next, path as PathOf<TState>)
+      };
       prevMerged = next;
-      changeListeners.forEach(
-        listener => listener(change),
-        err => report(err, 'onChange')
-      );
+      route(changeListeners.tell(change), 'onChange');
     }
 
-    failure.raise();
+    failure?.raise();
   });
 
   return { unsubscribe, seedBaseline };

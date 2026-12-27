@@ -239,3 +239,73 @@ describe('path notification — scoped stores (parent → child forwarding)', ()
     expect(spy).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('path notification — a subtree or the whole state replaced', () => {
+  type Tree = { items: Record<string, { meta: { n: number }; tag: string }>; other: number };
+  const makeTree = () =>
+    createStore<Tree>({
+      items: { a: { meta: { n: 1 }, tag: 'a' }, b: { meta: { n: 1 }, tag: 'b' } },
+      other: 0
+    });
+
+  it('leaves a branch both states share without reading into it', () => {
+    const store = makeTree();
+    let reads = 0;
+    const shared = {
+      get meta() {
+        reads++;
+
+        return { n: 1 };
+      },
+      tag: 'c'
+    };
+    store.setState('items', items => ({ ...items, c: shared }));
+    const onShared = vi.fn();
+    const onChanged = vi.fn();
+    store.subscribePath('items.c.meta.n' as never, onShared);
+    store.subscribePath('items.a.meta.n', onChanged);
+
+    store.setState('items', items => ({ ...items, a: { meta: { n: 2 }, tag: 'a' } }));
+    store.setState(undefined, state => ({ ...state, items: { ...state.items, a: { meta: { n: 3 }, tag: 'a' } } }));
+
+    expect(onChanged).toHaveBeenCalledTimes(2);
+    expect(onShared).not.toHaveBeenCalled();
+    expect(reads).toBe(0);
+  });
+
+  it('wakes in the order the paths were subscribed to, not in the order of the tree', () => {
+    const store = makeTree();
+    const woken: string[] = [];
+    for (const path of ['items.b.tag', 'items.a.meta.n', 'items.b.meta', 'items.a'] as const) {
+      store.subscribePath(path, () => woken.push(path));
+    }
+
+    const next = () => ({ a: { meta: { n: 2 }, tag: 'x' }, b: { meta: { n: 2 }, tag: 'y' } });
+    store.setState('items', next());
+    expect(woken).toEqual(['items.b.tag', 'items.a.meta.n', 'items.b.meta', 'items.a']);
+
+    woken.length = 0;
+    store.setState(undefined, {
+      items: { a: { meta: { n: 3 }, tag: 'z' }, b: { meta: { n: 3 }, tag: 'z' } },
+      other: 1
+    });
+    expect(woken).toEqual(['items.b.tag', 'items.a.meta.n', 'items.b.meta', 'items.a']);
+  });
+
+  it('wakes what a listener of the path subscribes below it, and not what it drops', () => {
+    const store = makeTree();
+    const dropped = vi.fn();
+    const added = vi.fn();
+    const drop = store.subscribePath('items.a.tag', dropped);
+    const once = store.subscribePath('items', () => {
+      once();
+      drop();
+      store.subscribePath('items.b.tag', added);
+    });
+
+    store.setState('items', { a: { meta: { n: 1 }, tag: 'x' }, b: { meta: { n: 1 }, tag: 'y' } });
+
+    expect(dropped).not.toHaveBeenCalled();
+    expect(added).toHaveBeenCalledTimes(1);
+  });
+});

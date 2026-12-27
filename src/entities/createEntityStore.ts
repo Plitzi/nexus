@@ -1,4 +1,4 @@
-import Subscribers, { FirstFailure } from '../createStore/helpers/Subscribers';
+import Subscribers, { NO_ERROR } from '../createStore/helpers/Subscribers';
 
 import type { EntityId } from './createEntityAdapter';
 
@@ -87,9 +87,24 @@ export function createEntityStore<T>(
   let pendingIdsChanged = false;
   let pendingAny = false;
 
-  const wake = (subs: Subscribers<EntityChangeListener> | undefined): void => {
-    if (subs && subs.length > 0) {
-      subs.forEach(listener => listener());
+  // Each group is told even when one before it throws; the first failure is raised at the end.
+  const wake = (keys: readonly string[], idSetChanged: boolean): void => {
+    let failure: unknown = NO_ERROR;
+    const tell = (subs: Subscribers<EntityChangeListener> | undefined): void => {
+      const err = subs ? subs.tell() : NO_ERROR;
+      failure = failure === NO_ERROR ? err : failure;
+    };
+    for (const key of keys) {
+      tell(idListeners.get(key));
+    }
+
+    if (idSetChanged) {
+      tell(idsListeners);
+    }
+
+    tell(allListeners);
+    if (failure !== NO_ERROR) {
+      throw failure;
     }
   };
 
@@ -110,42 +125,17 @@ export function createEntityStore<T>(
       return;
     }
 
-    // Each group is told even when one before it throws.
-    try {
-      wake(idListeners.get(key));
-    } finally {
-      try {
-        if (idSetChanged) {
-          wake(idsListeners);
-        }
-      } finally {
-        wake(allListeners);
-      }
-    }
+    wake([key], idSetChanged);
   };
 
   const flush = (): void => {
     const ids = [...pendingIds];
     const idsChanged = pendingIdsChanged;
-    const any = pendingAny;
     pendingIds.clear();
     pendingIdsChanged = false;
     pendingAny = false;
 
-    const failure = new FirstFailure();
-    for (const key of ids) {
-      failure.run(() => wake(idListeners.get(key)));
-    }
-
-    if (idsChanged) {
-      failure.run(() => wake(idsListeners));
-    }
-
-    if (any) {
-      failure.run(() => wake(allListeners));
-    }
-
-    failure.raise();
+    wake(ids, idsChanged);
   };
 
   const batch = (fn: () => void): void => {

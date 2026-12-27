@@ -101,7 +101,9 @@ const Faq = () => (
     <h2>Is it fast at scale?</h2>
     <p>
       Notifying is O(depth of the path), not O(number of subscribers), so thousands of watchers on the same tree stay
-      cheap. See the <a href="#benchmarks">Benchmarks</a> on the landing page.
+      cheap. A write that replaces a container, or the whole state, looks below it only where the reference changed: keep
+      the untouched items’ references (<code>{'{ ...items, [id]: next }'}</code>) and their watchers cost next to
+      nothing. See the <a href="#benchmarks">Benchmarks</a> on the landing page.
     </p>
 
     <h2>My CSP blocks <code>new Function</code> — what now?</h2>

@@ -55,3 +55,32 @@ describe('PathTrie — what it holds once its subscribers are gone', () => {
     expect(listener).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('PathTrie — what is below a path', () => {
+  it('names every path below, in the order they were added, and none for a leaf or an unknown path', () => {
+    const trie = new PathTrie();
+    for (const path of ['a.c', 'a.b.d', 'a', 'a.b']) {
+      trie.add(path, () => {});
+    }
+
+    expect([...(trie.getDescendants('a') ?? [])]).toEqual(['a.c', 'a.b.d', 'a.b']);
+    expect(trie.getDescendants('a.c')).toBeUndefined();
+    expect(trie.getDescendants('nope.at.all')).toBeUndefined();
+  });
+
+  it('wakes everyone when the change names no path, and calls nobody once cleared', () => {
+    const trie = new PathTrie();
+    const woken: string[] = [];
+    for (const path of ['b.c', 'a']) {
+      trie.add(path, () => woken.push(path));
+    }
+
+    trie.forEachAffected(undefined, listener => listener());
+    expect(woken).toEqual(['b.c', 'a']);
+
+    trie.clear();
+    trie.forEachAffected(undefined, listener => listener());
+    expect(woken).toHaveLength(2);
+    expect(trie.size).toBe(0);
+  });
+});

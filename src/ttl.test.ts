@@ -386,6 +386,26 @@ describe('watchFreshness', () => {
     store.expire('a');
     expect(store.getFreshnessRecords()).not.toBe(first);
   });
+
+  it.each(['count', 'other.value'])('keeps what a listener writes to %s while a nested write is recorded', written => {
+    const store = createStore<{ user: { name: string }; count: number; other: { value: number } }>({
+      user: { name: 'a' },
+      count: 0,
+      other: { value: 0 }
+    });
+    store.watchFreshness('user.name', () => {
+      store.setState(written as 'count', 7);
+    });
+
+    store.setState('user.name', 'b', { ttl: 1000 });
+    expect(store.getPath(written as 'count')).toBe(7);
+    expect(store.getPath('user.name')).toBe('b');
+
+    store.setState(written as 'count', 0);
+    store.setState('user.name', 'c');
+    expect(store.getPath(written as 'count')).toBe(7);
+    expect(store.getPath('user.name')).toBe('c');
+  });
 });
 
 describe('a freshness listener that throws, with nobody to report it to', () => {

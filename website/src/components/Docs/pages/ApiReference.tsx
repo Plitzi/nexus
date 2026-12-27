@@ -366,6 +366,7 @@ useStoreSync('queries.orders', answer, { ttl: 30_000 });`}
       path and the ancestors that contain it, and returns what it expired so the caller can refresh just that.
       Listeners hear it too, and hear a <code>ttl</code> running out — the store keeps one timer for that, only while
       somebody listens. A silent write (<code>canPropagate: false</code>) announces nothing.
+      A listener is told before the value is committed, and may write: what it writes elsewhere is kept.
       Records live in the scope that commits the write, so a delegated write is recorded by its owner and a scoped
       store reads and expires through its parent.
     </p>
@@ -479,7 +480,9 @@ useDerived(derived) // reactive, re-renders only when the result changes`}
     />
     <p>
       A memoized value computed from store paths (the store’s answer to reselect / Jotai derived atoms). Recomputes when
-      a dep changes; only wakes subscribers when the <em>result</em> changes.
+      a dep changes; only wakes subscribers when the <em>result</em> changes. <code>compute(values, changedPath)</code>{' '}
+      is told the path that changed, for an incremental update — or none when it has to compute whole: the first time, and
+      when several changed since it last ran.
     </p>
 
     <h2 id="async-suspense">Async &amp; Suspense</h2>
@@ -577,7 +580,8 @@ const off = items.subscribeOne(id, listener);`}
             (<code>'tick'</code> gathers a synchronous run&rsquo;s changes into one write). With{' '}
             <code>paths</code>, each subtree is written and restored at its own location, shaped by{' '}
             <code>partializePath</code> (what is written) and <code>mergePath</code> (what the stored value becomes,
-            given the value the path holds now).
+            given the value the path holds now). When one of them, or a subscriber, throws while restoring, what was
+            stored is kept and the failure goes to <code>onError</code>, or to the console when nobody has one.
           </td>
         </tr>
         <tr>

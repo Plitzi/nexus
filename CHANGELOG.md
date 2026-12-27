@@ -47,11 +47,24 @@ Each has a regression test that fails on 1.5.1. All were there since the first v
 - **An array path is refused a `__proto__` segment** as a string one is (`src/security.test.ts`).
 - **A path nobody listens to any more is forgotten.** Its nodes stayed in the subscription index for the store's life
   (`src/createStore/helpers/PathTrie.test.ts`).
+- **What a freshness listener writes is kept** when the write it hears about is to a nested path (since 1.2.0). It was
+  told of the record between the new state being made and it being committed, and the commit took its write away
+  (`src/ttl.test.ts`).
 - **README examples that did not match the code**: import roots, `store.watch`, `createEntityStore`, `provideStore`,
   history on a provider, `ttl` in `SetStateOptions`.
 
 ### Changed
 
+- **Replacing a container or the whole state costs what changed in it, not what is subscribed below it.** Every path
+  below was read in both states to find the few that differ; the subscription index is now walked along with the two
+  states, and a branch both share is left at once. The paths are found in the same tree that finds a write's ancestors,
+  so the separate index of descendants is gone, and mounting is cheaper by it. Same wakes, in the same order: 24,000
+  random runs with listeners that write, throw, subscribe and leave answer as before it, event by event. Against 1.5.1,
+  with 1,000 paths watched: one item of a map replaced 60% faster, a whole-state write that touches none of them from
+  0.2 ms to 1.4 µs, 4,000 paths subscribed and dropped 50% faster; every other case of the benchmark
+  within its tolerance. The gate holds it with a case of its own (`subtreeReplaced`).
+- **A write takes fewer stack frames**, so a chain of listeners that write from inside one another goes about a quarter
+  further before the engine stops it; on a top-level path subscription, as far as before.
 - **Development dependencies updated** within their ranges, for the advisories against `cross-spawn`, `tar` and
   `minimatch`, and the website's against Vite and what it brings. Nothing a consumer installs.
 

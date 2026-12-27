@@ -5,7 +5,8 @@ import type { FreshnessEvent, FreshnessListener, PathFreshness, PathOf } from '.
 
 const MAX_DELAY = 2 ** 31 - 1;
 
-const isWithin = (path: string, prefix: string): boolean => path === prefix || path.startsWith(`${prefix}.`);
+// Whether one of the two paths holds the other, or they are the same.
+export const overlaps = (a: string, b: string): boolean => a === b || a.startsWith(`${b}.`) || b.startsWith(`${a}.`);
 
 // When each path written with a `ttl` was written and when it stops being current. A record covers its whole subtree,
 // so a read of `a.b.c` answers from the record at `a.b` when `a.b.c` has none of its own — the most specific record
@@ -64,10 +65,6 @@ class FreshnessRegistry {
 
   // Forgets `path` and everything below it — the `unmount` counterpart, where the values themselves are gone.
   drop(path: string, silent: boolean, includeSelf = true): void {
-    if (this.records.size === 0) {
-      return;
-    }
-
     for (const key of [...this.records.keys()]) {
       if (key === path ? includeSelf : key.startsWith(`${path}.`)) {
         this.forget(key, silent);
@@ -116,7 +113,7 @@ class FreshnessRegistry {
   expire(path: string | undefined, now: number): string[] {
     const expired: string[] = [];
     this.records.forEach((record, key) => {
-      if (path !== undefined && !isWithin(key, path) && !isWithin(path, key)) {
+      if (path !== undefined && !overlaps(key, path)) {
         return;
       }
 

@@ -3,6 +3,8 @@ export type AnyListener = (...args: never[]) => void;
 // A removed-while-notifying slot. Calling it is a harmless no-op, so the notify loop never has to branch.
 const TOMBSTONE: AnyListener = () => {};
 
+export const NO_ERROR: unique symbol = Symbol('no-error');
+
 // The first failure nobody took, held so that everyone is told of a change before it is raised.
 export class FirstFailure {
   private held: { error: unknown } | undefined;
@@ -30,6 +32,8 @@ export class FirstFailure {
 // O(1) swap-pop and iteration is a tight indexed loop — no copy, no allocation on the hot path.
 class Subscribers<F extends AnyListener> {
   readonly items: F[] = [];
+  // How many were listening when a `batch` put this list off, for its flush to wake; none is waiting at 0.
+  held = 0;
   private notifying = 0;
   private dead = 0;
 
@@ -79,40 +83,44 @@ class Subscribers<F extends AnyListener> {
     }
   }
 
-  // A throwing listener can't starve its siblings: the inner `for` stays a tight walk and the `try` only re-enters on
-  // a throw. The first error goes to `onError` (so a logger can record it) or is re-raised when none is given.
-  forEach(cb: (listener: F) => void, onError?: (error: unknown) => void): void {
+  // Calls everyone with `arg` — or `cb` with each of them —, even when some throw, and returns the first error, or
+  // `NO_ERROR`, for the caller to route: the inner `for` stays a tight walk, and the `try` only re-enters on a throw.
+  // Nothing is allocated, and a frame is all it takes: how deep a listener can write from inside another's is counted
+  // in them.
+  tell(arg?: Parameters<F>[0], cb?: (listener: F) => void): unknown {
+    // `F` takes one argument at most, `arg`, which its own parameter types.
+    const items = this.items as unknown as Array<(arg: unknown) => void>;
+    const n = items.length;
+    let error: unknown = NO_ERROR;
     this.begin();
-    try {
-      const { items } = this;
-      const n = items.length;
-      let i = 0;
-      let error: unknown;
-      let thrown = false;
-      while (i < n) {
-        try {
-          for (; i < n; i++) {
-            cb(items[i]);
+    for (let i = 0; i < n; i++) {
+      try {
+        for (; i < n; i++) {
+          if (cb) {
+            cb(this.items[i]);
+          } else {
+            items[i](arg);
           }
-        } catch (err) {
-          if (!thrown) {
-            thrown = true;
-            error = err;
-          }
-
-          i++;
         }
+      } catch (err) {
+        error = error === NO_ERROR ? err : error;
+      }
+    }
+
+    this.end();
+
+    return error;
+  }
+
+  // The first error goes to `onError` (so a logger can record it) or is re-raised when none is given.
+  forEach(cb: (listener: F) => void, onError?: (error: unknown) => void): void {
+    const error = this.tell(undefined, cb);
+    if (error !== NO_ERROR) {
+      if (!onError) {
+        throw error;
       }
 
-      if (thrown) {
-        if (onError) {
-          onError(error);
-        } else {
-          throw error;
-        }
-      }
-    } finally {
-      this.end();
+      onError(error);
     }
   }
 

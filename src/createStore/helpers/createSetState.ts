@@ -1,3 +1,5 @@
+import { overlaps } from './FreshnessRegistry';
+import { NO_ERROR } from './Subscribers';
 import { deleteByPath, UNCHANGED, writeByPath } from './writeByPath';
 import { isDev } from '../../env';
 import getByPath from '../../helpers/getByPath';
@@ -19,30 +21,6 @@ import type {
   StoreErrorReporter,
   WriteInterceptor
 } from '../../types';
-
-const NO_ERROR: unique symbol = Symbol('no-error');
-
-// Runs every callback even if some throw (the `try` only re-enters on a throw, so the no-error path pays nothing) and
-// returns the first error, or `NO_ERROR`, for the caller to route.
-const runIsolated = <A>(items: ArrayLike<(arg: A) => void>, arg: A, count: number): unknown => {
-  let i = 0;
-  let error: unknown = NO_ERROR;
-  while (i < count) {
-    try {
-      for (; i < count; i++) {
-        items[i](arg);
-      }
-    } catch (err) {
-      if (error === NO_ERROR) {
-        error = err;
-      }
-
-      i++;
-    }
-  }
-
-  return error;
-};
 
 // `obj['__proto__'] = x` hits the prototype setter rather than creating an own property, so a `__proto__` path segment
 // would swap a state object's prototype and inject phantom keys.
@@ -120,23 +98,11 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
     onDelegateToParent
   } = deps;
 
-  // A write to `path` violates read-only when it targets a protected path, a descendant of one (would mutate inside
-  // it), or an ancestor of one (would replace the protected subtree). Only consulted when `readOnly` is non-empty.
-  const violatesReadOnly = (path: string): boolean => {
-    for (let i = 0, n = readOnly.length; i < n; i++) {
-      const r = readOnly[i];
-      if (path === r || path.startsWith(`${r}.`) || r.startsWith(`${path}.`)) {
-        return true;
-      }
-    }
-
-    return false;
-  };
-
-  // Enforces the read-only contract: throws in dev to surface the offending write, drops it silently in production.
+  // Enforces the read-only contract on a write to a protected path, a descendant of one (would mutate inside it) or an
+  // ancestor of one (would replace the protected subtree): throws in dev to surface it, drops it silently in production.
   // Returns true when the caller should abort the write.
   const rejectedByReadOnly = (path: string): boolean => {
-    if (readOnly.length === 0 || !violatesReadOnly(path)) {
+    if (!readOnly.some(protectedPath => overlaps(path, protectedPath))) {
       return false;
     }
 
@@ -207,10 +173,8 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
   // `ttl` write replaces them with its own, any other write leaves the path with none — stale, like any value nobody
   // said how long stays current. Records above the path are kept: a change inside a current value leaves it current.
   const stamp = (path: string, ttl: number | undefined, silent: boolean): void => {
-    if (ttl !== undefined) {
-      guard(() => freshness.record(path, ttl, Date.now(), silent));
-    } else if (freshness.size > 0) {
-      guard(() => freshness.drop(path, silent));
+    if (ttl !== undefined || freshness.size > 0) {
+      guard(() => (ttl === undefined ? freshness.drop(path, silent) : freshness.record(path, ttl, Date.now(), silent)));
     }
   };
 
@@ -218,58 +182,60 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
   // fired once at the end, deduplicated — so N writes touching the same subscriber re-render it once. The single
   // `batchDepth` check per `notify` keeps the un-batched hot path free.
   //
-  // What is kept is the lists to wake and how many of each were listening, each list held in its notifying state until
-  // the flush: one unsubscribed meanwhile leaves a tombstone, so it is not called and nobody's place shifts.
+  // What is kept is the lists to wake and how many of each were listening (`held`), each list in its notifying state
+  // until the flush: one unsubscribed meanwhile leaves a tombstone, so it is not called and nobody's place shifts.
   let batchDepth = 0;
-  let pendingWakes = new Map<Subscribers<Listener>, number>();
+  let pendingWakes: Subscribers<Listener>[] = [];
 
   const notify = (subs: Subscribers<Listener>, path: string | undefined): void => {
-    const { items } = subs;
-    if (items.length === 0) {
+    if (subs.items.length === 0) {
       return;
     }
 
     if (batchDepth > 0) {
-      if (!pendingWakes.has(subs)) {
+      if (subs.held === 0) {
         subs.begin();
+        pendingWakes.push(subs);
       }
 
-      pendingWakes.set(subs, items.length);
+      subs.held = subs.items.length;
 
       return;
     }
 
-    subs.begin();
-    try {
-      const err = runIsolated(items, path, items.length);
-      if (err !== NO_ERROR) {
-        report(err, 'notify', path as PathOf<TState> | undefined);
-      }
-    } finally {
-      subs.end();
+    const err = subs.tell(path);
+    if (err !== NO_ERROR) {
+      report(err, 'notify', path as PathOf<TState> | undefined);
     }
   };
 
   const flushBatch = (): void => {
     const wakes = pendingWakes;
-    pendingWakes = new Map();
+    pendingWakes = [];
+    // Taken before anyone is called: a listener's own batch may put one of these lists off again.
+    const counts = wakes.map(subs => {
+      const count = subs.held;
+      subs.held = 0;
+
+      return count;
+    });
     const called = new Set<Listener>();
     const outer = open();
-    wakes.forEach((count, subs) => {
-      for (let i = 0; i < count; i++) {
-        const listener = subs.items[i];
-        if (!called.has(listener)) {
-          called.add(listener);
-          guard(listener);
+    wakes.forEach((subs, index) => {
+      for (let i = 0; i < counts[index]; i++) {
+        const { size } = called;
+        called.add(subs.items[i]);
+        if (called.size > size) {
+          guard(subs.items[i]);
         }
       }
 
       subs.end();
     });
 
-    try {
-      settle(outer);
-    } catch (err) {
+    const err = unhandled;
+    unhandled = outer;
+    if (err !== NO_ERROR) {
       reportError(err, 'notify', undefined);
     }
   };
@@ -280,59 +246,23 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
       return fn();
     } finally {
       batchDepth--;
-      if (batchDepth === 0 && pendingWakes.size > 0) {
+      if (batchDepth === 0 && pendingWakes.length > 0) {
         flushBatch();
       }
     }
   };
 
   const emitChange = (path: PathOf<TState> | undefined, prev: TState, next: TState): void => {
-    const prevValue = path === undefined ? prev : getByPath(prev, path);
-    const nextValue = path === undefined ? next : getByPath(next, path);
-    const change = { path, prev, next, prevValue, nextValue };
-    const { items } = changeListeners;
-    changeListeners.begin();
-    try {
-      const err = runIsolated(items, change, items.length);
-      if (err !== NO_ERROR) {
-        report(err, 'onChange', path);
-      }
-    } finally {
-      changeListeners.end();
-    }
-  };
-
-  // Wakes listeners at every ancestor of the changed path: uses the trie to walk segments without allocating prefix
-  // strings.
-  const wakeAncestors = (changedPath: string, segments: readonly string[]): void => {
-    pathListeners.walkAncestors(segments, subs => notify(subs, changedPath));
-  };
-
-  // Wakes descendants whose own value changed, so a sibling edit doesn't wake them. Works with cached segment
-  // arrays from `parsePath` instead of string slices — base is at `segmentOffset` depth from each descendant.
-  const wakeChangedDescendants = (
-    changedPath: string,
-    prevBase: unknown,
-    nextBase: unknown,
-    segmentOffset: number
-  ): void => {
-    const descendants = pathListeners.getDescendants(changedPath);
-    if (!descendants) {
-      return;
-    }
-
-    // Over a copy: a listener that subscribes to its path again re-inserts it, and the live set would reach it again,
-    // for ever.
-    for (const descendant of [...descendants]) {
-      const arr = pathListeners.direct.get(descendant);
-      if (!arr) {
-        continue;
-      }
-
-      const relative = parsePath(descendant).slice(segmentOffset);
-      if (getByPath(prevBase, relative as never) !== getByPath(nextBase, relative as never)) {
-        notify(arr, changedPath);
-      }
+    // Of no path, the whole state.
+    const err = changeListeners.tell({
+      path,
+      prev,
+      next,
+      prevValue: getByPath(prev, path as PathOf<TState>),
+      nextValue: getByPath(next, path as PathOf<TState>)
+    });
+    if (err !== NO_ERROR) {
+      report(err, 'onChange', path);
     }
   };
 
@@ -422,16 +352,7 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
 
     if (canPropagate) {
       notify(listeners, path);
-      // Over a copy, as in `wakeChangedDescendants`.
-      for (const candidate of [...pathListeners.direct.keys()]) {
-        const arr = pathListeners.direct.get(candidate);
-        if (
-          arr &&
-          getByPath(prevState, candidate as PathOf<TState>) !== getByPath(nextState, candidate as PathOf<TState>)
-        ) {
-          notify(arr, path);
-        }
-      }
+      pathListeners.walkChanged([], prevState, nextState, notify, path);
     }
 
     settle(outer);
@@ -448,115 +369,77 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
   ) => {
     const { canPropagate = true, unmount = false, raw = false, ttl } = options;
     let prevState = getOwnState();
-    // A bare function is an updater; `raw` says this one is the value itself (a stored callback), so never call it.
-    const isUpdater = !raw && typeof value === 'function';
 
-    // Reject prototype-pollution paths before any write. The cheap substring gate keeps normal paths a single scan.
-    // An array path, untyped but taken (`handleFallback`), reaches the same prototype setter.
-    if (path?.includes(PROTO_KEY) && (typeof path !== 'string' || parsePath(path).includes(PROTO_KEY))) {
+    // One segment is written by its key, with nothing to parse. An array path, untyped but taken (`handleFallback`), is
+    // its own segments.
+    const segments = typeof path === 'string' ? (path.indexOf('.') === -1 ? undefined : parsePath(path)) : path;
+    if (segments ? segments.includes(PROTO_KEY) : path === PROTO_KEY) {
       throw new Error(`@plitzi/nexus: refused to write to unsafe path "${path}" (\`__proto__\` segment)`);
     }
 
+    if (typeof path !== 'string') {
+      handleFallback(path, value, prevState, canPropagate, !raw && typeof value === 'function');
+
+      return;
+    }
+
     // Read-only paths are rejected before any delegation, so a child can't slip a protected write up to the parent.
-    if (typeof path === 'string' && rejectedByReadOnly(path)) {
+    if (readOnly.length > 0 && rejectedByReadOnly(path)) {
       return;
     }
 
     // A scope that doesn't structurally own the path delegates to the parent — so an explicit `undefined` on a key the
     // child owns stays local instead of leaking upward. `unmount` (and `canPropagate`) ride along to the owning scope.
-    if (parent && typeof path === 'string') {
-      const dot = path.indexOf('.');
-      const owns = dot === -1 ? Object.hasOwn(prevState, path) : ownsPath(prevState, parsePath(path));
-      if (!owns) {
-        onDelegateToParent?.(path);
-        parent.setState(path, value as PathValue<TState, P>, {
-          canPropagate,
-          unmount,
-          raw,
-          ttl
-        });
-
-        return;
-      }
-    }
-
-    if (typeof path !== 'string') {
-      handleFallback(path, value, prevState, canPropagate, isUpdater);
+    if (parent && !(segments ? ownsPath(prevState, segments) : Object.hasOwn(prevState, path))) {
+      onDelegateToParent?.(path);
+      parent.setState(path, value as PathValue<TState, P>, { canPropagate, unmount, raw, ttl });
 
       return;
     }
 
-    const singleSegment = path.indexOf('.') === -1;
+    // What is left by a removal is `undefined`, and nothing to keep current.
+    const written: unknown = unmount ? undefined : value;
+    const lasts = unmount ? undefined : ttl;
+    // A bare function is an updater; `raw` says this one is the value itself (a stored callback), so never call it.
+    const updater = !raw && typeof written === 'function' ? (written as (prev: unknown) => unknown) : undefined;
 
-    if (singleSegment) {
-      if (unmount) {
-        // Nothing to remove if the key was never present locally — treat as a no-op rather than a change.
-        if (!Object.hasOwn(prevState, path)) {
-          return;
-        }
-
-        const prevValue: unknown = (prevState as Record<string, unknown>)[path];
-        // Interceptors still run (value `undefined`) so a read-only/validation middleware can veto the removal.
-        if (interceptors.length > 0 && runInterceptors(path, undefined, prevValue) === CANCEL) {
-          return;
-        }
-
-        const outer = open();
-        stamp(path, undefined, !canPropagate);
-        const prevSnapshot = changeListeners.length > 0 ? getOwnSnapshot() : undefined;
-        deleteOwnKey(path);
-        invalidateDescendants();
-        if (prevSnapshot !== undefined) {
-          emitChange(path, prevSnapshot, getOwnSnapshot());
-        }
-
-        if (canPropagate) {
-          notify(listeners, path);
-          if (pathListeners.size > 0) {
-            const exact = pathListeners.direct.get(path);
-            if (exact) {
-              notify(exact, path);
-            }
-
-            wakeChangedDescendants(path, prevValue, undefined, 1);
-          }
-        }
-
-        settle(outer);
-
+    if (!segments) {
+      // Nothing to remove if the key was never present locally — treat as a no-op rather than a change.
+      if (unmount && !Object.hasOwn(prevState, path)) {
         return;
       }
 
       // Mutate the live state in place (O(1), no top-level spread). Safe: snapshots are distinct clones, and this
       // rebinds a key rather than mutating any object already handed out.
       const prevValue: unknown = (prevState as Record<string, unknown>)[path];
-      const resolvedValue: unknown = isUpdater
-        ? (value as (prev: PathValue<TState, P>) => PathValue<TState, P>)(prevValue as PathValue<TState, P>)
-        : value;
-
-      let finalValue = resolvedValue;
+      let finalValue = updater ? updater(prevValue) : written;
+      // They run for a removal too (value `undefined`), so a read-only/validation middleware can veto it.
       if (interceptors.length > 0) {
-        const intercepted = runInterceptors(path, resolvedValue, prevValue);
-        if (intercepted === CANCEL) {
+        finalValue = runInterceptors(path, finalValue, prevValue);
+        if (finalValue === CANCEL) {
           return;
         }
-
-        finalValue = intercepted;
       }
 
       // Before the unchanged check: an answer identical to the one held still says whether it is current. And before
       // the wakes, so a subscriber reading freshness in response sees this write's.
       const outer = open();
-      stamp(path, ttl, !canPropagate);
+      stamp(path, lasts, !canPropagate);
 
-      if (prevValue === finalValue) {
+      if (!unmount && prevValue === finalValue) {
         settle(outer);
 
         return;
       }
 
       const prevSnapshot = changeListeners.length > 0 ? getOwnSnapshot() : undefined;
-      mutateOwnKey(path, finalValue);
+      if (unmount) {
+        finalValue = undefined;
+        deleteOwnKey(path);
+      } else {
+        mutateOwnKey(path, finalValue);
+      }
+
       // Before anyone is told: a scope below read from inside a listener must not answer from what it had cached.
       invalidateDescendants();
       if (prevSnapshot !== undefined) {
@@ -566,12 +449,7 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
       if (canPropagate) {
         notify(listeners, path);
         if (pathListeners.size > 0) {
-          const exact = pathListeners.direct.get(path);
-          if (exact) {
-            notify(exact, path);
-          }
-
-          wakeChangedDescendants(path, prevValue, finalValue, 1);
+          pathListeners.walkChanged(path, prevValue, finalValue, notify, path);
         }
       }
 
@@ -581,56 +459,47 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
     }
 
     // Multi-segment: immutable structural-sharing write that shares untouched subtrees.
-    const segments = parsePath(path);
-    let result: TState | typeof UNCHANGED;
-    let outer: unknown;
-    if (unmount) {
-      // Interceptors still run (value `undefined`) so a read-only/validation middleware can veto the removal.
-      if (interceptors.length > 0 && runInterceptors(path, undefined, getByPath(prevState, path)) === CANCEL) {
-        return;
-      }
-
-      outer = open();
-      stamp(path, undefined, !canPropagate);
-      prevState = getOwnState();
-      result = deleteByPath(prevState, segments) as TState | typeof UNCHANGED;
-    } else if (interceptors.length > 0) {
-      // Resolve the leaf up front so interceptors see a concrete value, then write the (possibly transformed) result
-      // as a plain value rather than re-running a setter function.
+    let leaf = written;
+    let isUpdater = updater !== undefined;
+    if (interceptors.length > 0) {
+      // Resolve the leaf up front so interceptors see a concrete value (`undefined` for a removal, which they can veto),
+      // then write the (possibly transformed) result as a plain value rather than re-running a setter function.
       const prevValue: unknown = getByPath(prevState, path);
-      const resolvedValue: unknown = isUpdater
-        ? (value as (prev: PathValue<TState, P>) => PathValue<TState, P>)(prevValue as PathValue<TState, P>)
-        : value;
-      const intercepted = runInterceptors(path, resolvedValue, prevValue);
-      if (intercepted === CANCEL) {
+      leaf = runInterceptors(path, updater ? updater(prevValue) : written, prevValue);
+      if (leaf === CANCEL) {
         return;
       }
 
+      isUpdater = false;
       // Resolving the value may have written elsewhere (an interceptor that keeps a count): build on what is there now.
       prevState = getOwnState();
-      result = writeByPath(prevState, path, segments, intercepted, false) as TState | typeof UNCHANGED;
-    } else {
-      result = writeByPath(prevState, path, segments, value, isUpdater) as TState | typeof UNCHANGED;
-      const current = getOwnState();
-      if (current !== prevState && result !== UNCHANGED) {
-        // The updater wrote elsewhere while it ran: put its answer on what is there now, not on what it started from.
-        prevState = current;
-        result = writeByPath(prevState, path, segments, getByPath(result, path), false) as TState | typeof UNCHANGED;
-      }
     }
 
-    if (!unmount) {
-      outer = open();
-      stamp(path, ttl, !canPropagate);
+    let result = unmount ? UNCHANGED : writeByPath(prevState, path, segments, leaf, isUpdater);
+    const outer = open();
+    if (lasts !== undefined || freshness.size > 0) {
+      // Whoever follows freshness is told here, and may write: shared, a write of theirs shows as another state below.
+      shareOwnState?.();
+      stamp(path, lasts, !canPropagate);
     }
 
+    const current = getOwnState();
+    if (unmount) {
+      result = deleteByPath(current, segments);
+    } else if (current !== prevState && result !== UNCHANGED) {
+      // The updater, or whoever follows freshness, wrote elsewhere: put the answer on what is there now, not on what it
+      // started from.
+      result = writeByPath(current, path, segments, getByPath(result, path), false);
+    }
+
+    prevState = current;
     if (result === UNCHANGED) {
       settle(outer);
 
       return;
     }
 
-    const nextState = result;
+    const nextState = result as TState;
 
     setOwnState(nextState, changeListeners.length > 0);
     invalidateDescendants();
@@ -641,8 +510,7 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
     if (canPropagate) {
       notify(listeners, path);
       if (pathListeners.size > 0) {
-        wakeAncestors(path, segments);
-        wakeChangedDescendants(path, prevState, nextState, 0);
+        pathListeners.walkChanged(segments, prevState, nextState, notify, path);
       }
     }
 

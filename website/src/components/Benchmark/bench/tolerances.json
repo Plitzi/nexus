@@ -8,6 +8,7 @@
   "derived": 0.15,
   "liveFeed": 0.2,
   "selection": 0.2,
+  "subtreeReplaced": 0.2,
   "pagesMoving": 0.15,
   "pathsInRotation": 0.15
 }

@@ -5,6 +5,7 @@ import { pagesMoving, pathsRotating } from './pathCaches';
 import { reduxAdapter } from './reduxStore';
 import { sdkAdapter } from './sdkStore';
 import { guardSink, resetSink } from './shared';
+import { subtreeReplaced } from './subscriptions';
 import { valtioAdapter } from './valtioStore';
 import { zustandAdapter } from './zustandStore';
 
@@ -100,6 +101,12 @@ const SCENARIOS: ScenarioConfig[] = [
 
 /** nexus's own cases, which no other store has a counterpart of: measured by the gate alone (`runNexusOnly`). */
 const NEXUS_SCENARIOS: { id: string; label: string; warmup: () => void; run: () => Sample }[] = [
+  {
+    id: 'subtreeReplaced',
+    label: 'Subtree replaced · 2,000 items watched, one changed 50×',
+    warmup: () => void subtreeReplaced(500, 20),
+    run: () => subtreeReplaced(2000, 50)
+  },
   {
     id: 'pagesMoving',
     label: 'Pages moved through · 20 new pages of 1,000 paths, each read 5×',

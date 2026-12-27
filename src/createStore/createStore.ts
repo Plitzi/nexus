@@ -6,7 +6,7 @@ import { isDev, isTest } from '../env';
 import { createChainReads } from './helpers/createChainReads';
 import { createSetState } from './helpers/createSetState';
 import { forwardParentChanges } from './helpers/forwardParentChanges';
-import FreshnessRegistry from './helpers/FreshnessRegistry';
+import FreshnessRegistry, { overlaps } from './helpers/FreshnessRegistry';
 import PathTrie from './helpers/PathTrie';
 import { createScopeClaims } from './helpers/scopeCollisions';
 import Subscribers, { FirstFailure } from './helpers/Subscribers';
@@ -73,11 +73,9 @@ function createStore<TState extends object>(
   // normal subscriber wakes. The event only invalidates cached reads downstream; it never re-renders anyone.
   const invalidateListeners = new Subscribers<() => void>();
   const invalidateDescendants = (): void => {
-    if (invalidateListeners.length === 0) {
-      return;
+    if (invalidateListeners.length > 0) {
+      invalidateListeners.forEach(cb => cb());
     }
-
-    invalidateListeners.forEach(cb => cb());
   };
   const interceptors: WriteInterceptor<TState>[] = [];
   const errorHandlers: StoreErrorHandler<TState>[] = [];
@@ -157,7 +155,8 @@ function createStore<TState extends object>(
 
   const { setState, batch } = createSetState<TState>({
     getOwnState,
-    getOwnSnapshot,
+    // One already handed out is a snapshot as it is: the next write leaves it behind.
+    getOwnSnapshot: () => ownSnapshot ?? (shared ? state : getOwnSnapshot()),
     setOwnState: (next, isShared = true) => {
       state = next;
       shared = isShared;
@@ -187,15 +186,12 @@ function createStore<TState extends object>(
       isDev && parent ? path => (parent as WithScopeClaims).scopeClaims?.claimDelegatedWrite(path, scopeId) : undefined
   });
 
-  const hasInterest = (): boolean => listeners.length > 0 || pathListeners.size > 0 || changeListeners.length > 0;
-
   const attach = (): void => {
     if (forwarder || !parent) {
       return;
     }
 
-    // The parent may have changed while detached, so invalidate cached reads and resume caching on attach.
-    invalidateReads();
+    // The parent may have changed while detached.
     resetCache();
     forwarder = forwardParentChanges(
       parent,
@@ -224,11 +220,7 @@ function createStore<TState extends object>(
   // Re-evaluated whenever a subscriber is added or removed. Because a child's forwarder is a `parent.subscribe`,
   // (de)attaching here ripples up the chain through each parent's own `subscribe`/unsubscribe automatically.
   const syncAttachment = (): void => {
-    if (!parent) {
-      return;
-    }
-
-    if (!destroyed && hasInterest()) {
+    if (!destroyed && (listeners.length > 0 || pathListeners.size > 0 || changeListeners.length > 0)) {
       attach();
     } else {
       detach();
@@ -323,8 +315,7 @@ function createStore<TState extends object>(
       path === undefined
         ? listener
         : event => {
-            const at = event.path;
-            if (at === path || at.startsWith(`${path}.`) || path.startsWith(`${at}.`)) {
+            if (overlaps(event.path, path)) {
               listener(event);
             }
           };
@@ -338,31 +329,28 @@ function createStore<TState extends object>(
   }) as StoreApi<TState>['watchFreshness'];
 
   const withBase = (basePath: string): any => {
+    const at = (subPath?: string) => (subPath === undefined ? basePath : `${basePath}.${subPath}`) as PathOf<TState>;
+    const read = (path: PathOf<TState>, defaultValue: unknown) => {
+      const value = getPath(path);
+
+      return value === undefined ? defaultValue : value;
+    };
     const boundSet = (subPath: string | undefined, value: unknown, options?: SetStateOptions) =>
-      setState((subPath === undefined ? basePath : `${basePath}.${subPath}`) as PathOf<TState>, value as any, options);
+      setState(at(subPath), value as any, options);
+    const boundWatch = (subPath: string, listener: Listener) => subscribePath(at(subPath), listener);
 
     return {
-      getState: (defaultValue?: unknown) => {
-        const value = getPath(basePath as PathOf<TState>);
-
-        return value === undefined && defaultValue !== undefined ? defaultValue : value;
-      },
-      getPath: (subPath: string, defaultValue?: unknown) => {
-        const value = getPath(`${basePath}.${subPath}` as PathOf<TState>);
-
-        return value === undefined && defaultValue !== undefined ? defaultValue : value;
-      },
+      getState: (defaultValue?: unknown) => read(at(), defaultValue),
+      getPath: (subPath: string, defaultValue?: unknown) => read(at(subPath), defaultValue),
       setState: boundSet,
-      subscribe: (listener: Listener) => subscribePath(basePath as PathOf<TState>, listener),
-      subscribePath: (subPath: string, listener: Listener) =>
-        subscribePath(`${basePath}.${subPath}` as PathOf<TState>, listener),
-      get: (subPath?: string) =>
-        getPath((subPath === undefined ? basePath : `${basePath}.${subPath}`) as PathOf<TState>),
+      subscribe: (listener: Listener) => subscribePath(at(), listener),
+      subscribePath: boundWatch,
+      get: (subPath?: string) => getPath(at(subPath)),
       set: boundSet,
       watch: (subPathOrListener: string | Listener, listener?: Listener) =>
         typeof subPathOrListener === 'function'
-          ? subscribePath(basePath as PathOf<TState>, subPathOrListener)
-          : subscribePath(`${basePath}.${subPathOrListener}` as PathOf<TState>, listener as Listener)
+          ? subscribePath(at(), subPathOrListener)
+          : boundWatch(subPathOrListener, listener as Listener)
     };
   };
 

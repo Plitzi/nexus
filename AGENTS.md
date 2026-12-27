@@ -72,6 +72,11 @@ cd website && npm run check:docs   # the website's code samples against the real
 - **The codegen writer (`new Function`) has a recursive fallback** for CSP without `unsafe-eval`; tests cover both and
   injection. Numeric segments (array indexes) always take the recursive, array-preserving writer.
 - **Unsubscribing during a notification must not skip a sibling** (`Subscribers` tombstones, then compacts).
+- **A frame or an allocation per write is paid by every write.** `Subscribers.tell` and `PathTrie.walkChanged` take what
+  they pass on as an argument, not in a closure, and `setState` calls them itself: each frame between it and a listener
+  is that much less a listener can write from inside another's (`src/abuse.test.ts`).
+- **Paths are woken in the order they were subscribed to**, whatever the tree's; a path is looked up as its turn comes,
+  since a listener told before it may have dropped it or subscribed below.
 - **`isDev` comes from `src/env.ts`** (the replaceable `process.env.NODE_ENV` first, the guard in the `catch`) — never
   `import.meta.env`, never `typeof process` in front. Dev-only behaviour disappears in consumers' production builds
   (Plitzi's CI builds prod), so test both modes.

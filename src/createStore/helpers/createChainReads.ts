@@ -1,4 +1,4 @@
-import { deepMerge, isPlainObject } from './deepMerge';
+import { deepMerge, isPlainObject, mergePlain } from './deepMerge';
 import getByPath from '../../helpers/getByPath';
 
 import type { GetState, PathOf, PathValue, StoreApi } from '../../types';
@@ -109,7 +109,7 @@ export function createChainReads<TState extends object>(
     }
 
     mergeCount++;
-    const value = deepMerge(parentValue, ownValue) as PathValue<TState, P>;
+    const value = mergePlain(parentValue, ownValue) as PathValue<TState, P>;
     mergedByPath.set(path, { own: ownValue, parent: parentValue, value });
 
     return value;
