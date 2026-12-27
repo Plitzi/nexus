@@ -403,6 +403,11 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
     // A bare function is an updater; `raw` says this one is the value itself (a stored callback), so never call it.
     const updater = !raw && typeof written === 'function' ? (written as (prev: unknown) => unknown) : undefined;
 
+    // What the write leaves for the one ending below: the state a change listener is told it was, and what to walk from.
+    let outer: unknown;
+    let prevSnapshot: TState | undefined;
+    let before: unknown;
+    let after: unknown;
     if (!segments) {
       // Nothing to remove if the key was never present locally — treat as a no-op rather than a change.
       if (unmount && !Object.hasOwn(prevState, path)) {
@@ -411,106 +416,93 @@ export function createSetState<TState extends object>(deps: SetStateDeps<TState>
 
       // Mutate the live state in place (O(1), no top-level spread). Safe: snapshots are distinct clones, and this
       // rebinds a key rather than mutating any object already handed out.
-      const prevValue: unknown = (prevState as Record<string, unknown>)[path];
-      let finalValue = updater ? updater(prevValue) : written;
+      before = (prevState as Record<string, unknown>)[path];
+      after = updater ? updater(before) : written;
       // They run for a removal too (value `undefined`), so a read-only/validation middleware can veto it.
       if (interceptors.length > 0) {
-        finalValue = runInterceptors(path, finalValue, prevValue);
-        if (finalValue === CANCEL) {
+        after = runInterceptors(path, after, before);
+        if (after === CANCEL) {
           return;
         }
       }
 
       // Before the unchanged check: an answer identical to the one held still says whether it is current. And before
       // the wakes, so a subscriber reading freshness in response sees this write's.
-      const outer = open();
+      outer = open();
       stamp(path, lasts, !canPropagate);
 
-      if (!unmount && prevValue === finalValue) {
+      if (!unmount && before === after) {
         settle(outer);
 
         return;
       }
 
-      const prevSnapshot = changeListeners.length > 0 ? getOwnSnapshot() : undefined;
+      prevSnapshot = changeListeners.length > 0 ? getOwnSnapshot() : undefined;
       if (unmount) {
-        finalValue = undefined;
+        after = undefined;
         deleteOwnKey(path);
       } else {
-        mutateOwnKey(path, finalValue);
+        mutateOwnKey(path, after);
       }
-
-      // Before anyone is told: a scope below read from inside a listener must not answer from what it had cached.
-      invalidateDescendants();
-      if (prevSnapshot !== undefined) {
-        emitChange(path, prevSnapshot, getOwnSnapshot());
-      }
-
-      if (canPropagate) {
-        notify(listeners, path);
-        if (pathListeners.size > 0) {
-          pathListeners.walkChanged(path, prevValue, finalValue, notify, path);
+    } else {
+      // Multi-segment: immutable structural-sharing write that shares untouched subtrees.
+      let leaf = written;
+      let isUpdater = updater !== undefined;
+      if (interceptors.length > 0) {
+        // Resolve the leaf up front so interceptors see a concrete value (`undefined` for a removal, which they can
+        // veto), then write the (possibly transformed) result as a plain value rather than re-running a setter function.
+        const prevValue: unknown = getByPath(prevState, path);
+        leaf = runInterceptors(path, updater ? updater(prevValue) : written, prevValue);
+        if (leaf === CANCEL) {
+          return;
         }
+
+        isUpdater = false;
+        // Resolving the value may have written elsewhere (an interceptor that keeps a count): build on what is there now.
+        prevState = getOwnState();
       }
 
-      settle(outer);
+      let result = unmount ? UNCHANGED : writeByPath(prevState, path, segments, leaf, isUpdater);
+      outer = open();
+      if (lasts !== undefined || freshness.size > 0) {
+        // Whoever follows freshness is told here, and may write: shared, a write of theirs shows as another state below.
+        shareOwnState?.();
+        stamp(path, lasts, !canPropagate);
+      }
 
-      return;
-    }
+      const current = getOwnState();
+      if (unmount) {
+        result = deleteByPath(current, segments);
+      } else if (current !== prevState && result !== UNCHANGED) {
+        // The updater, or whoever follows freshness, wrote elsewhere: put the answer on what is there now, not on what
+        // it started from.
+        result = writeByPath(current, path, segments, getByPath(result, path), false);
+      }
 
-    // Multi-segment: immutable structural-sharing write that shares untouched subtrees.
-    let leaf = written;
-    let isUpdater = updater !== undefined;
-    if (interceptors.length > 0) {
-      // Resolve the leaf up front so interceptors see a concrete value (`undefined` for a removal, which they can veto),
-      // then write the (possibly transformed) result as a plain value rather than re-running a setter function.
-      const prevValue: unknown = getByPath(prevState, path);
-      leaf = runInterceptors(path, updater ? updater(prevValue) : written, prevValue);
-      if (leaf === CANCEL) {
+      if (result === UNCHANGED) {
+        settle(outer);
+
         return;
       }
 
-      isUpdater = false;
-      // Resolving the value may have written elsewhere (an interceptor that keeps a count): build on what is there now.
-      prevState = getOwnState();
+      before = prevSnapshot = current;
+      after = result;
+      setOwnState(result as TState, changeListeners.length > 0);
     }
 
-    let result = unmount ? UNCHANGED : writeByPath(prevState, path, segments, leaf, isUpdater);
-    const outer = open();
-    if (lasts !== undefined || freshness.size > 0) {
-      // Whoever follows freshness is told here, and may write: shared, a write of theirs shows as another state below.
-      shareOwnState?.();
-      stamp(path, lasts, !canPropagate);
-    }
-
-    const current = getOwnState();
-    if (unmount) {
-      result = deleteByPath(current, segments);
-    } else if (current !== prevState && result !== UNCHANGED) {
-      // The updater, or whoever follows freshness, wrote elsewhere: put the answer on what is there now, not on what it
-      // started from.
-      result = writeByPath(current, path, segments, getByPath(result, path), false);
-    }
-
-    prevState = current;
-    if (result === UNCHANGED) {
-      settle(outer);
-
-      return;
-    }
-
-    const nextState = result as TState;
-
-    setOwnState(nextState, changeListeners.length > 0);
+    // One ending for both, and no `return` of its own in the first: V8 counts a call by where it leaves the function,
+    // and a write that left halfway was optimised after nearly three times the calls.
+    //
+    // Before anyone is told: a scope below read from inside a listener must not answer from what it had cached.
     invalidateDescendants();
-    if (changeListeners.length > 0) {
-      emitChange(path, prevState, nextState);
+    if (prevSnapshot && changeListeners.length > 0) {
+      emitChange(path, prevSnapshot, getOwnSnapshot());
     }
 
     if (canPropagate) {
       notify(listeners, path);
       if (pathListeners.size > 0) {
-        pathListeners.walkChanged(segments, prevState, nextState, notify, path);
+        pathListeners.walkChanged(segments ?? path, before, after, notify, path);
       }
     }
 

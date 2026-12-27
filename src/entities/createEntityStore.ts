@@ -58,6 +58,18 @@ export type EntityStore<T> = {
   destroy: () => void;
 };
 
+// Tells a group, if anybody is in it, and answers with the first failure so far. Not a closure of each wake: that is an
+// allocation per write.
+const tell = (subs: Subscribers<EntityChangeListener> | undefined, failure: unknown): unknown => {
+  if (!subs?.length) {
+    return failure;
+  }
+
+  const err = subs.tell();
+
+  return failure === NO_ERROR ? err : failure;
+};
+
 export function createEntityStore<T>(
   initialEntities: readonly T[] = [],
   options: EntityStoreOptions<T> = {}
@@ -90,19 +102,15 @@ export function createEntityStore<T>(
   // Each group is told even when one before it throws; the first failure is raised at the end.
   const wake = (keys: readonly string[], idSetChanged: boolean): void => {
     let failure: unknown = NO_ERROR;
-    const tell = (subs: Subscribers<EntityChangeListener> | undefined): void => {
-      const err = subs ? subs.tell() : NO_ERROR;
-      failure = failure === NO_ERROR ? err : failure;
-    };
     for (const key of keys) {
-      tell(idListeners.get(key));
+      failure = tell(idListeners.get(key), failure);
     }
 
     if (idSetChanged) {
-      tell(idsListeners);
+      failure = tell(idsListeners, failure);
     }
 
-    tell(allListeners);
+    failure = tell(allListeners, failure);
     if (failure !== NO_ERROR) {
       throw failure;
     }

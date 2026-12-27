@@ -1,5 +1,6 @@
 # nexus is the hot path of every page, the builder and the dev tools: no change may cost it speed (AGENTS.md § Rules).
-# This holds it: the benchmark of nexus's own cases on the change and on its base, on the same runner, in turns, and
+# This holds it: the benchmark of nexus's own cases on the change and on its base — what a pull request goes into, and
+# for anything else the version npm has, which is what whoever updates comes from — on the same runner, in turns, and
 # the job fails when a case is slower than its base past its tolerance (`website/src/components/Benchmark/bench`) —
 # or when a public entry grows past its size's (`scripts/entrySizes*.mjs`, `scripts/entrySizes.tolerances.json`).
 
@@ -10,31 +11,40 @@ on:
   push:
     branches:
       - main
-  # A release is gated too (ci.yml), against the release before it: what is published is measured, not only what merged.
+  # A release is gated too (ci.yml). A push to main is measured as its release will be, so what several commits add up to
+  # is seen before there is a tag, and not by the release.
   workflow_call:
-    inputs:
-      base:
-        description: The ref the change is measured against
-        required: true
-        type: string
 
 concurrency:
   group: bench-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  bench:
+  measure:
+    name: speed and size
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
           path: head
 
-      # The base: what the pull request goes into, or what this push came after.
+      # npm's word and not the last tag's: a release that failed leaves a tag nobody can install.
+      - name: The base
+        id: base
+        env:
+          PULL_REQUEST_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          ref="$PULL_REQUEST_BASE"
+          if [ -z "$ref" ]; then
+            ref="v$(npm view @plitzi/nexus version)"
+          fi
+          echo "::notice::Measured against $ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - uses: actions/checkout@v4
         with:
           path: base
-          ref: ${{ inputs.base || (github.event_name == 'pull_request' && github.event.pull_request.base.sha) || github.event.before }}
+          ref: ${{ steps.base.outputs.ref }}
 
       - uses: actions/setup-node@v4
         with:

@@ -57,10 +57,10 @@ cd website && npm run check:docs   # the website's code samples against the real
 - **Hot paths stay free when nothing observes.** Change listeners, interceptors and wakes are guarded by a length
   check; notification loops are indexed `for` loops with the length cached (a `forEach` once doubled the `hot` bench;
   on Node 24 it measures the same, but the loops stay as they are). Run the benchmark before and after any change to
-  `createStore/` and say the numbers. CI holds it too, on every change and on every release (against the release
-  before it): `.github/workflows/bench.yml` measures nexus's cases in turns — the base, then the head — judges each by
-  the median of its turns' head ÷ base, measures again in four more turns what that finds slower, and fails only
-  what all seven find slower past a case's tolerance (`website/src/components/Benchmark/bench/
+  `createStore/` and say the numbers. CI holds it too: a pull request against its base, a push to main and a release
+  against the version npm has. `.github/workflows/bench.yml` measures nexus's cases in turns — the base, then the
+  head —, judges each by the median of its turns' head ÷ base, measures again in four more turns what that finds
+  slower, and fails only what all seven find slower past a case's tolerance (`website/src/components/Benchmark/bench/
   tolerances.json`, twice its measured noise) — tightened when a case steadies, never loosened to let a change through.
   The same job builds both sides and holds each public entry's compressed size (`node scripts/entrySizes.mjs`, compared
   by `scripts/entrySizesCompare.mjs`): past the larger of 5% and 512 B of gzip it fails — a module pulled into a barrel
@@ -79,6 +79,9 @@ cd website && npm run check:docs   # the website's code samples against the real
 - **A frame or an allocation per write is paid by every write.** `Subscribers.tell` and `PathTrie.walkChanged` take what
   they pass on as an argument, not in a closure, and `setState` calls them itself: each frame between it and a listener
   is that much less a listener can write from inside another's (`src/abuse.test.ts`).
+- **`setState` has one ending**, which a write to a key and one to a nested path both run into. V8 counts a call by how
+  far into the function it leaves: with a `return` halfway, the commonest write was optimised after nearly three times
+  the calls, and the gate's short cases (`wide`) measured 60% slower on CI while the long ones (`churn`) did not move.
 - **Paths are woken in the order they were subscribed to**, whatever the tree's; a path is looked up as its turn comes,
   since a listener told before it may have dropped it or subscribed below.
 - **`isDev` comes from `src/env.ts`** (the replaceable `process.env.NODE_ENV` first, the guard in the `catch`) — never
