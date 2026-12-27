@@ -29,7 +29,7 @@ const childOf = (value: unknown, key: string): unknown =>
 // with no prefix string built per ancestor) and its descendants.
 class PathTrie {
   readonly direct = new Map<string, Subscribers<Listener>>();
-  private readonly root = new TrieNode();
+  private root = new TrieNode();
   // Counts the paths that came and went: a node reached before calling anybody is still the one there while it holds.
   private changes = 0;
 
@@ -199,8 +199,7 @@ class PathTrie {
     // Each list as well as the index: one being walked right now must not go on to its remaining listeners.
     this.direct.forEach(subs => subs.clear());
     this.direct.clear();
-    this.root.children = null;
-    this.root.subscribers = null;
+    this.root = new TrieNode();
   }
 }
 

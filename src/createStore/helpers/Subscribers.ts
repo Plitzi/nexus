@@ -129,12 +129,7 @@ class Subscribers<F extends AnyListener> {
     // active loop is walking, nor reset `notifying` out from under the `begin`/`end` pair. Tombstone every slot
     // instead: remaining listeners become no-ops and the outermost `end()` compacts them away.
     if (this.notifying > 0) {
-      const { items } = this;
-      for (let i = 0, n = items.length; i < n; i++) {
-        items[i] = TOMBSTONE as F;
-      }
-
-      this.dead = items.length;
+      this.dead = this.items.fill(TOMBSTONE as F).length;
 
       return;
     }
@@ -146,9 +141,10 @@ class Subscribers<F extends AnyListener> {
   private compact(): void {
     const { items } = this;
     let write = 0;
-    for (let read = 0; read < items.length; read++) {
-      if (items[read] !== TOMBSTONE) {
-        items[write++] = items[read];
+    // What is written is behind what is read.
+    for (const item of items) {
+      if (item !== TOMBSTONE) {
+        items[write++] = item;
       }
     }
 

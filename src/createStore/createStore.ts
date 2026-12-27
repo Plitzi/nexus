@@ -95,9 +95,7 @@ function createStore<TState extends object>(
     }
 
     const failure = { error, phase, path };
-    for (let i = 0, n = errorHandlers.length; i < n; i++) {
-      errorHandlers[i](failure);
-    }
+    errorHandlers.forEach(handler => handler(failure));
   };
 
   // A freshness listener that throws is a notify failure like any subscriber's.
@@ -304,9 +302,8 @@ function createStore<TState extends object>(
   };
   const expire = <P extends PathOf<TState>>(path?: P): string[] => {
     const own = freshness.expire(path, Date.now());
-    const inherited = parent ? parent.expire(path) : [];
 
-    return inherited.length === 0 ? own : [...own, ...inherited];
+    return parent ? [...own, ...parent.expire(path)] : own;
   };
   const watchFreshness = ((pathOrListener: PathOf<TState> | FreshnessListener, maybeListener?: FreshnessListener) => {
     const path = typeof pathOrListener === 'function' ? undefined : pathOrListener;
