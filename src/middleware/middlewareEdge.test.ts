@@ -4,7 +4,7 @@ import { loggerMiddleware } from './loggerMiddleware';
 import { persistMiddleware } from './persistMiddleware';
 import createStore from '../createStore/createStore';
 
-import type { PersistStorage } from './persistMiddleware';
+import type { PersistOptions, PersistStorage } from './persistMiddleware';
 
 type State = { count: number; ui: { open: boolean } };
 const initial = (): State => ({ count: 0, ui: { open: false } });
@@ -26,7 +26,10 @@ const memoryStorage = () => {
 
 const seed = (data: Map<string, string>, key: string, envelope: unknown) => data.set(key, JSON.stringify(envelope));
 
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 describe('persist middleware — edge cases', () => {
   it('drops a corrupt payload and keeps the initial state', () => {
@@ -90,6 +93,92 @@ describe('persist middleware — edge cases', () => {
     });
 
     expect(JSON.parse(data.get('app') ?? 'null')).toEqual({ version: 5, state: { count: 7 } });
+  });
+
+  /** Only what cannot be read is dropped: a failure of the code around it says nothing against what is kept. */
+  describe('a restore that fails', () => {
+    const failure = new Error('not today');
+    const fail = (): never => {
+      throw failure;
+    };
+
+    const cases: Array<[string, Partial<PersistOptions<State>>, unknown]> = [
+      ['`migrate`', { migrate: fail }, { version: 0, state: { count: 7 } }],
+      ['`merge`', { merge: fail }, { version: 1, state: { count: 7 } }],
+      ['`mergePath`', { paths: ['count'], mergePath: fail }, { version: 1, state: { count: 7 } }]
+    ];
+
+    it.each(cases)('keeps the payload when %s throws, and tells `onError`', (_name, options, envelope) => {
+      const { storage, data } = memoryStorage();
+      seed(data, 'app', envelope);
+      const onError = vi.fn();
+
+      const store = createStore<State>(initial(), {
+        middlewares: [() => ({ onError }), persistMiddleware<State>({ key: 'app', storage, version: 1, ...options })]
+      });
+
+      expect(JSON.parse(data.get('app') ?? 'null')).toEqual(envelope);
+      expect(store.getState()).toEqual(initial());
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ error: failure }));
+    });
+
+    it('tells an `onError` declared after it, once the restore waits for the mount', () => {
+      const { storage, data } = memoryStorage();
+      seed(data, 'app', { version: 0, state: { count: 7 } });
+      const onError = vi.fn();
+      const store = createStore<State>(initial(), {
+        deferHydrate: true,
+        middlewares: [persistMiddleware<State>({ key: 'app', storage, version: 1, migrate: fail }), () => ({ onError })]
+      });
+
+      store.hydrate?.();
+
+      expect(onError).toHaveBeenCalledTimes(1);
+      expect(data.has('app')).toBe(true);
+    });
+
+    it('keeps the payload when a subscriber throws at what was restored', () => {
+      const { storage, data } = memoryStorage();
+      seed(data, 'app', { version: 1, state: { count: 7 } });
+      let available = false;
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const store = createStore<State>(initial(), {
+        middlewares: [
+          persistMiddleware<State>({ key: 'app', storage: () => available && storage, version: 1, paths: ['count'] })
+        ]
+      });
+      store.subscribePath('count', fail);
+      available = true;
+
+      store.setState('ui.open', true);
+
+      expect(store.getState().count).toBe(7);
+      expect(JSON.parse(data.get('app') ?? 'null')).toEqual({ version: 1, state: { count: 7 } });
+    });
+
+    it('does not break the page when nobody takes the failure: it goes to the console', () => {
+      const { storage, data } = memoryStorage();
+      seed(data, 'app', { version: 0, state: { count: 7 } });
+      const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      const store = createStore<State>(initial(), {
+        middlewares: [persistMiddleware<State>({ key: 'app', storage, version: 1, migrate: fail })]
+      });
+
+      expect(store.getState()).toEqual(initial());
+      expect(data.has('app')).toBe(true);
+      expect(logged).toHaveBeenCalledWith('[persist]', 'app', failure);
+    });
+
+    it('drops a payload that is JSON but holds no envelope', () => {
+      const { storage, data } = memoryStorage();
+      data.set('app', 'null');
+
+      createStore<State>(initial(), { middlewares: [persistMiddleware<State>({ key: 'app', storage })] });
+
+      expect(data.has('app')).toBe(false);
+    });
   });
 
   it('still restores a payload whose version matches', () => {

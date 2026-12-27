@@ -38,6 +38,9 @@ Each has a regression test that fails on 1.5.1. All were there since the first v
 - **`useStoreSync` writes to the new place when its path or its store changes** and the value does not
   (`src/react/hooks/useStoreSync.test.tsx`).
 - **History goes on recording after a subscriber threw during an undo.** It took every later change for its own.
+- **`persistMiddleware` keeps what was stored when `migrate`, `merge`, `mergePath` or a subscriber throws** while it is
+  restored, and says so — to `onError`, or to the console when nobody has one. It deleted the payload and said nothing.
+  Only what is not an envelope of its own is dropped (`src/middleware/middlewareEdge.test.ts`).
 - **`setByPath` writes the key it is given**: `'007'` went to `7` and `'1e3'` to `1000`, where `getByPath` does not look.
 - **A nested write through a string replaces it** in the compiled writer as in the recursive one, instead of spreading
   its characters into the new object (`src/createStore/helpers/writeByPathEdge.test.ts`).

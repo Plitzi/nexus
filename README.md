@@ -726,6 +726,11 @@ persistMiddleware<State>({
 });
 ```
 
+A payload that cannot be read (not JSON) is dropped. One that `migrate`, `merge`, `mergePath` or a subscriber throws at
+is kept: the store starts from its initial state, and the failure reaches `onError`, or the console when there is none yet
+(outside a `StoreProvider` it restores at once, so put the middleware with `onError` before it). It stays until the next
+change of what is persisted, which writes the current version over it.
+
 `writes: 'tick'` gathers the changes of one synchronous run into a single write, made in a microtask — before the page
 can be hidden (`pagehide`) and when the store is destroyed, so nothing is lost. A write that fails then (a full quota)
 reaches the store's `onError` once, until one succeeds. It is off by default because it moves *when* storage is

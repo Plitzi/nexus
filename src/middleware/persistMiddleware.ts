@@ -175,7 +175,65 @@ export const persistMiddleware = <TState extends object>(options: PersistOptions
       }
 
       hydrated = true;
-      hydrate(api, key, storage, { version, paths, migrate, merge, mergePath });
+      const raw = storage.getItem(key);
+      if (!raw) {
+        return;
+      }
+
+      let envelope: Envelope | undefined;
+      try {
+        envelope = JSON.parse(raw) as Envelope;
+
+        /**
+         * A version the caller did not write, and no way to read it: leave it alone and start from the initial state.
+         *
+         * `version` exists to say "the shape changed". Applying a payload written under a shape this build does not
+         * understand is the one thing the option cannot be for — and it fails silently, because the values still LAND:
+         * a list of strings restored into a build that now stores records renders a row per entry with nothing in it,
+         * and every control on those rows addresses a field that is not there.
+         *
+         * Not removed, deliberately. The payload is readable, just not by this build — a later one that ships a
+         * `migrate` can still make sense of it, and the next commit overwrites it with the current version anyway.
+         */
+        const stale = envelope.version !== version;
+        if (stale && !migrate) {
+          return;
+        }
+
+        const persisted = stale && migrate ? migrate(envelope.state, envelope.version) : envelope.state;
+
+        if (paths) {
+          const fragment = persisted as Record<string, unknown>;
+          api.batch(() => {
+            for (const path of paths) {
+              if (path in fragment) {
+                const value = mergePath
+                  ? mergePath(path, fragment[path], getByPath(api.getState(), path), api.getState())
+                  : fragment[path];
+                api.setState(path, value as never);
+              }
+            }
+          });
+        } else {
+          // A full-state `setState` shallow-merges the partial at runtime; the type demands the whole shape, so cast.
+          const next = persisted as Partial<TState>;
+          api.setState(undefined, (merge ? merge(next, api.getState()) : next) as TState);
+        }
+      } catch (error) {
+        if (!envelope) {
+          storage.removeItem(key);
+
+          return;
+        }
+
+        // What failed is the code around the payload — `migrate`, a merge, a subscriber told of the restore — so it stays,
+        // for a build that gets it right. With no `onError` to take it, it goes to the console: a page opens all the same.
+        try {
+          reportError(error);
+        } catch {
+          console.error('[persist]', key, error);
+        }
+      }
     };
 
     return {
@@ -196,64 +254,3 @@ export const persistMiddleware = <TState extends object>(options: PersistOptions
     };
   };
 };
-
-type HydrateOptions<TState extends object> = Pick<
-  PersistOptions<TState>,
-  'paths' | 'migrate' | 'merge' | 'mergePath'
-> & { version: number };
-
-function hydrate<TState extends object>(
-  api: StoreApi<TState>,
-  key: string,
-  storage: PersistStorage | undefined,
-  { version, paths, migrate, merge, mergePath }: HydrateOptions<TState>
-): void {
-  const raw = storage?.getItem(key);
-  if (!raw) {
-    return;
-  }
-
-  try {
-    const envelope = JSON.parse(raw) as Envelope;
-
-    /**
-     * A version the caller did not write, and no way to read it: leave it alone and start from the initial state.
-     *
-     * `version` exists to say "the shape changed". Applying a payload written under a shape this build does not
-     * understand is the one thing the option cannot be for — and it fails silently, because the values still LAND:
-     * a list of strings restored into a build that now stores records renders a row per entry with nothing in it,
-     * and every control on those rows addresses a field that is not there.
-     *
-     * Not removed, deliberately. The payload is readable, just not by this build — a later one that ships a
-     * `migrate` can still make sense of it, and the next commit overwrites it with the current version anyway.
-     */
-    const stale = envelope.version !== version;
-    if (stale && !migrate) {
-      return;
-    }
-
-    const persisted = stale && migrate ? migrate(envelope.state, envelope.version) : envelope.state;
-
-    if (paths) {
-      const fragment = persisted as Record<string, unknown>;
-      api.batch(() => {
-        for (const path of paths) {
-          if (path in fragment) {
-            const value = mergePath
-              ? mergePath(path, fragment[path], getByPath(api.getState(), path), api.getState())
-              : fragment[path];
-            api.setState(path, value as never);
-          }
-        }
-      });
-
-      return;
-    }
-
-    // A full-state `setState` shallow-merges the partial at runtime; the type demands the whole shape, so cast.
-    const next = persisted as Partial<TState>;
-    api.setState(undefined, (merge ? merge(next, api.getState()) : next) as TState);
-  } catch {
-    storage?.removeItem(key);
-  }
-}
