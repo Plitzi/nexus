@@ -103,7 +103,9 @@ Every change to nexus comes with:
 2. The `plitzi-workspace` e2e that exercises it, covered or updated (nexus has no e2e of its own; they live in
    `plitzi-workspace/e2e`).
 3. A `CHANGELOG.md` entry and the version bump in `package.json` (`vX.Y.Z` commits). Entries explain the behaviour
-   change in prose — what was wrong or missing, what it does now, what covers it.
+   change in prose — what was wrong or missing, what it does now, what covers it. The version's section is also what
+   its GitHub release says: `ci.yml`'s last job writes it there once npm has the package (`scripts/releaseNotes.mjs`),
+   and a tag whose version has no section publishes nothing.
 4. `yarn typecheck`, `yarn lint`, `yarn test` green; `yarn build:dev` if a consumer reads the portal; README / website
    samples updated when the API changes (`npm run check:docs`).
 

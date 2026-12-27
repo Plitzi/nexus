@@ -260,7 +260,29 @@ jobs:
             exit 1
           fi
 
+      # The last job writes them on the release. A version nobody wrote notes for is said now, while nothing is published.
+      - name: Check the changelog has this version
+        run: node scripts/releaseNotes.mjs "$GITHUB_REF_NAME" > /dev/null
+
       - name: Publish package
         run: npm publish --access public
         env:
           NODE_AUTH_TOKEN: ${{ secrets[matrix.registry.token] }}
+
+  # The release says what the version changed: its section of the CHANGELOG, below the body it was published with. Once
+  # on npm, never before: notes of a version nobody can install would announce nothing.
+  notes:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Write the release's notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" --json body --jq .body > "$RUNNER_TEMP/body.md"
+          node scripts/releaseNotes.mjs "$GITHUB_REF_NAME" "$RUNNER_TEMP/body.md" > "$RUNNER_TEMP/notes.md"
+          gh release edit "$GITHUB_REF_NAME" --notes-file "$RUNNER_TEMP/notes.md"

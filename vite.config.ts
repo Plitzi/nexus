@@ -105,8 +105,9 @@ export default defineConfig(({ mode, command }) => ({
         test: {
           name: 'core',
           environment: 'node',
-          // The benchmark gate's rule is CI's, and held with the rest: its scripts are the website's.
-          include: ['src/**/*.test.ts', 'website/src/components/Benchmark/bench/**/*.test.ts'],
+          // CI's own rules are held with the rest: the benchmark gate's, whose scripts are the website's, and a
+          // release's notes.
+          include: ['src/**/*.test.ts', 'scripts/**/*.test.mjs', 'website/src/components/Benchmark/bench/**/*.test.ts'],
           exclude: ['src/react/**', ...DOM_TESTS]
         }
       },
