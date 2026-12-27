@@ -155,3 +155,180 @@ describe('notify safety — mutating subscribers mid-notification', () => {
     unsub();
   });
 });
+
+describe('notify safety — subscribing again from inside a notification', () => {
+  type Tree = { a: { b: number; c: number }; n: number };
+  const tree = (): Tree => ({ a: { b: 0, c: 0 }, n: 0 });
+
+  // Bounded, so a store that calls the listener again for ever fails the test instead of hanging it.
+  const resubscribing = (subscribe: (listener: () => void) => () => void) => {
+    const calls = { count: 0 };
+    let off: () => void = () => {};
+    const listener = () => {
+      calls.count++;
+      if (calls.count > 20) {
+        return;
+      }
+
+      off();
+      off = subscribe(listener);
+    };
+    off = subscribe(listener);
+
+    return calls;
+  };
+
+  it('calls a path listener once on a whole-state write', () => {
+    const store = createStore<Tree>(tree());
+    const calls = resubscribing(listener => store.subscribePath('n', listener));
+
+    store.setState(undefined, { ...tree(), n: 1 });
+
+    expect(calls.count).toBe(1);
+  });
+
+  it('calls a descendant listener once when its ancestor is written', () => {
+    const store = createStore<Tree>(tree());
+    const calls = resubscribing(listener => store.subscribePath('a.b', listener));
+    store.subscribePath('a.c', () => {});
+
+    store.setState('a', { b: 1, c: 1 });
+
+    expect(calls.count).toBe(1);
+  });
+
+  it('calls a scoped listener once when the parent writes the whole state or an ancestor', () => {
+    const parent = createStore<Tree>(tree());
+    const child = createStore<Tree>({}, { parent });
+    const calls = resubscribing(listener => child.subscribePath('a.b', listener));
+    child.subscribePath('a.c', () => {});
+
+    parent.setState(undefined, { ...tree(), n: 1 });
+    expect(calls.count).toBe(1);
+
+    parent.setState('a', { b: 1, c: 1 });
+    expect(calls.count).toBe(2);
+  });
+});
+
+describe('notify safety — unsubscribing', () => {
+  it('removes one subscription however many times its unsubscribe is called', () => {
+    const store = createStore<State>({ n: 0 });
+    const listener = vi.fn();
+    const off = store.subscribe(listener);
+    store.subscribe(listener);
+    const offPath = store.subscribePath('n', listener);
+    store.subscribePath('n', listener);
+
+    off();
+    off();
+    offPath();
+    offPath();
+    store.setState('n', 1);
+
+    expect(listener).toHaveBeenCalledTimes(2); // the full-state one and the path one still subscribed
+  });
+
+  it('does not call a path listener once the store is destroyed by a sibling', () => {
+    const store = createStore<State>({ n: 0 });
+    const after = vi.fn();
+    store.subscribePath('n', () => store.destroy?.());
+    store.subscribePath('n', after);
+
+    store.setState('n', 1);
+
+    expect(after).not.toHaveBeenCalled();
+  });
+});
+
+describe('notify safety — a throwing listener and the rest of the commit', () => {
+  it('still wakes path subscribers when a change listener or a full-state one throws, then re-raises', () => {
+    const store = createStore<State>({ n: 0 });
+    const onPath = vi.fn();
+    const offChange = store.subscribeChange(() => {
+      throw new Error('change blew up');
+    });
+    store.subscribePath('n', onPath);
+
+    expect(() => store.setState('n', 1)).toThrow('change blew up');
+    expect(onPath).toHaveBeenCalledTimes(1);
+
+    offChange();
+    store.subscribe(() => {
+      throw new Error('listener blew up');
+    });
+
+    expect(() => store.setState('n', 2)).toThrow('listener blew up');
+    expect(onPath).toHaveBeenCalledTimes(2);
+  });
+
+  it('wakes every path a scope listens to when one of its listeners throws', () => {
+    const parent = createStore<State>({ n: 0 });
+    const child = createStore<State>({}, { parent });
+    const onPath = vi.fn();
+    child.subscribe(() => {
+      throw new Error('scoped listener blew up');
+    });
+    child.subscribePath('n', onPath);
+
+    expect(() => parent.setState('n', 1)).toThrow('scoped listener blew up');
+    expect(onPath).toHaveBeenCalledTimes(1);
+  });
+
+  it('raises the first error, and does not raise it into a write another listener makes', () => {
+    type Pair = { a: number; b: number };
+    const store = createStore<Pair>({ a: 0, b: 0 });
+    let finished = false;
+    store.subscribe(path => {
+      if (path === 'a') {
+        throw new Error('first');
+      }
+    });
+    store.subscribePath('a', () => {
+      store.setState('b', 1);
+      finished = true;
+      throw new Error('second');
+    });
+
+    expect(() => store.setState('a', 1)).toThrow('first');
+    expect(finished).toBe(true);
+    expect(() => store.setState('b', 2)).not.toThrow(); // nothing left over from the failed write
+  });
+});
+
+describe('notify safety — a scope read from inside a notification', () => {
+  type Nested = { n: number; a: { b: number } };
+
+  it('reads the committed value in a detached scope, from any listener of its parent', () => {
+    const parent = createStore<Nested>({ n: 0, a: { b: 0 } });
+    const child = createStore<Nested>({}, { parent });
+    const read = () => [child.getPath('n'), child.getPath('a.b')];
+    read(); // cached
+    const seen: unknown[] = [];
+    parent.subscribeChange(() => seen.push(read()));
+    parent.subscribe(() => seen.push(read()));
+
+    parent.setState('n', 1);
+    parent.setState('a.b', 1);
+
+    expect(seen).toEqual([
+      [1, 0],
+      [1, 0],
+      [1, 1],
+      [1, 1]
+    ]);
+  });
+
+  it('does not leave a scope reading the old value when a listener throws', () => {
+    const parent = createStore<Nested>({ n: 0, a: { b: 0 } });
+    const child = createStore<Nested>({}, { parent });
+    expect(child.getPath('n')).toBe(0);
+    parent.subscribe(() => {
+      throw new Error('boom');
+    });
+
+    expect(() => parent.setState('n', 1)).toThrow('boom');
+
+    expect(child.getPath('n')).toBe(1);
+  });
+});

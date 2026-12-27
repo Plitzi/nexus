@@ -1,3 +1,4 @@
+import { FirstFailure } from './Subscribers';
 import getByPath from '../../helpers/getByPath';
 
 import type PathTrie from './PathTrie';
@@ -32,16 +33,21 @@ export function forwardParentChanges<TState extends object>(
     invalidate();
 
     const path = changedPath as PathOf<TState> | undefined;
+    // With no `onError` to take it a failure is raised, but only once everyone was told: the first one, at the end.
+    const failure = new FirstFailure();
+    const report = (err: unknown, phase: 'notify' | 'onChange'): void =>
+      failure.run(() => reportError(err, phase, path));
+
     listeners.forEach(
       listener => listener(changedPath),
-      err => reportError(err, 'notify', path)
+      err => report(err, 'notify')
     );
 
     if (pathListeners.size > 0) {
       pathListeners.forEachAffected(
         changedPath,
         listener => listener(changedPath),
-        err => reportError(err, 'notify', path)
+        err => report(err, 'notify')
       );
     }
 
@@ -54,9 +60,11 @@ export function forwardParentChanges<TState extends object>(
       prevMerged = next;
       changeListeners.forEach(
         listener => listener(change),
-        err => reportError(err, 'onChange', path)
+        err => report(err, 'onChange')
       );
     }
+
+    failure.raise();
   });
 
   return { unsubscribe, seedBaseline };

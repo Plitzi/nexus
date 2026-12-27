@@ -34,7 +34,12 @@ export function createObservable<T>(compute: () => T): Observable<T> {
       dirty = true;
     },
     notify: () => {
-      listeners.forEach(listener => listener());
+      // Over a copy: a listener that subscribes again would be reached again, for ever.
+      for (const listener of [...listeners]) {
+        if (listeners.has(listener)) {
+          listener();
+        }
+      }
     },
     subscribe: listener => {
       listeners.add(listener);

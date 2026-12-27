@@ -53,3 +53,26 @@ describe('devStoreRegistry', () => {
     unregister();
   });
 });
+
+describe('subscribeDevStores', () => {
+  it('calls a listener that subscribes itself again once per change', () => {
+    let calls = 0;
+    let off: () => void = () => {};
+    const listener = () => {
+      calls++;
+      if (calls > 20) {
+        return;
+      }
+
+      off();
+      off = subscribeDevStores(listener);
+    };
+    off = subscribeDevStores(listener);
+
+    const unregister = registerDevStore(createStore<{ n: number }>({ n: 0 }));
+    expect(calls).toBe(1);
+
+    off();
+    unregister();
+  });
+});

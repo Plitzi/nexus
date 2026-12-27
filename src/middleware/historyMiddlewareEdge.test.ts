@@ -120,3 +120,52 @@ describe('getStoreHistory', () => {
     expect(getStoreHistory(store)).toBe(getStoreHistory(store));
   });
 });
+
+describe('historyMiddleware — what it holds', () => {
+  it('keeps an entry as recorded when the store is written after travelling to it', () => {
+    const { store, history } = make();
+    store.setState('count', 1);
+    store.setState('other', 2);
+
+    history.undo();
+    store.setState('count', 9);
+    history.undo();
+
+    expect(store.getState()).toEqual({ ...initial(), count: 1 });
+  });
+
+  it('goes on recording after a subscriber threw while it travelled', () => {
+    const { store, history } = make();
+    store.setState('count', 1);
+    const off = store.subscribe(() => {
+      throw new Error('subscriber blew up');
+    });
+
+    expect(() => history.undo()).toThrow('subscriber blew up');
+    off();
+    store.setState('count', 7);
+
+    const { entries } = history.getSnapshot();
+    expect(entries[entries.length - 1].state.count).toBe(7);
+  });
+
+  it('calls a listener that subscribes itself again once per change', () => {
+    const { store, history } = make();
+    let calls = 0;
+    let off: () => void = () => {};
+    const listener = () => {
+      calls++;
+      if (calls > 20) {
+        return;
+      }
+
+      off();
+      off = history.subscribe(listener);
+    };
+    off = history.subscribe(listener);
+
+    store.setState('count', 1);
+
+    expect(calls).toBe(1);
+  });
+});

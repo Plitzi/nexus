@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 
+import { createObservable } from './createObservable';
 import getByPath from './getByPath';
 import isPathAffected from './isPathAffected';
 import parsePath from './parsePath';
@@ -124,5 +125,56 @@ describe('path caches past their bound', () => {
         expect(parsePath(path)).toEqual(['elements', `el${i}`, 'value']);
       });
     }
+  });
+});
+
+describe('setByPath — ids that read as numbers', () => {
+  it('writes the key it was given, where getByPath reads it', () => {
+    for (const id of ['007', '1e3', '0x10', '1.0', ' ']) {
+      const next = setByPath<Record<string, Record<string, number>>>({ items: {} }, ['items', id], 1);
+
+      expect(next).toEqual({ items: { [id]: 1 } });
+      expect(getByPath(next, ['items', id] as never)).toBe(1);
+    }
+  });
+
+  it('writes an array slot from a string index', () => {
+    const next = setByPath({ list: [10, 20] }, 'list.1', 99);
+
+    expect(next.list).toEqual([10, 99]);
+  });
+});
+
+describe('createObservable', () => {
+  it('calls a listener that subscribes itself again once per notification', () => {
+    const observable = createObservable(() => 1);
+    let calls = 0;
+    let off: () => void = () => {};
+    const listener = () => {
+      calls++;
+      if (calls > 20) {
+        return;
+      }
+
+      off();
+      off = observable.subscribe(listener);
+    };
+    off = observable.subscribe(listener);
+
+    observable.notify();
+
+    expect(calls).toBe(1);
+  });
+
+  it('does not call a listener an earlier one unsubscribed', () => {
+    const observable = createObservable(() => 1);
+    let calls = 0;
+    let off: () => void = () => {};
+    observable.subscribe(() => off());
+    off = observable.subscribe(() => calls++);
+
+    observable.notify();
+
+    expect(calls).toBe(0);
   });
 });

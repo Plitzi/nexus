@@ -13,7 +13,7 @@ export type ServerActionResult<TState extends object, P extends PathOf<TState>> 
  *
  * ```ts
  * 'use client';
- * import { useStore } from '@plitzi/nexus';
+ * import { useStore } from '@plitzi/nexus/react';
  * import { bindServerAction } from '@plitzi/nexus/next';
  *
  * function Likes({ store, updateLikes }: { store: StoreApi<State>; updateLikes: ServerAction }) {
@@ -39,8 +39,7 @@ export function bindServerAction<TState extends object, P extends PathOf<TState>
     const prev = store.getPath(path) as PathValue<TState, P>;
     const next =
       typeof valueOrFn === 'function'
-        ? // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
-          (valueOrFn as (prev: PathValue<TState, P>) => PathValue<TState, P>)(prev)
+        ? (valueOrFn as (prev: PathValue<TState, P>) => PathValue<TState, P>)(prev)
         : valueOrFn;
 
     // Optimistic update

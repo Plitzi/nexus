@@ -90,7 +90,10 @@ export function createAsync<TState extends object, P extends PathOf<TState>, Arg
     isLoading: status === 'pending'
   }));
 
+  /** Counts the emits, for a settled run to tell whether its own write already made one. */
+  let emits = 0;
   const emit = (): void => {
+    emits++;
     observable.invalidate();
     observable.notify();
   };
@@ -124,12 +127,11 @@ export function createAsync<TState extends object, P extends PathOf<TState>, Arg
           current = undefined;
           settled = undefined;
           status = 'success';
-          const prevData = store.getPath(path);
+          const before = emits;
           store.setState(path, data);
-          // subscribePath fires emit() when setState actually writes.
-          // When the value is unchanged, setState is a no-op — emit
-          // manually so subscribers still see the status change.
-          if (Object.is(prevData, data)) {
+          // subscribePath fires emit() when setState actually writes. When it does not — the value is unchanged, an
+          // interceptor cancelled it — emit manually so subscribers still see the status change.
+          if (emits === before) {
             emit();
           }
         }

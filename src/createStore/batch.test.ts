@@ -138,3 +138,77 @@ describe('store.batch', () => {
     expect(store.getState().user).toEqual({ name: 'grace', age: 31 });
   });
 });
+
+describe('store.batch — unsubscribing before the flush', () => {
+  it('does not wake a listener unsubscribed inside the batch', () => {
+    const store = createStore<State>(initial());
+    let wakes = 0;
+    const off = store.subscribe(() => wakes++);
+    const offPath = store.subscribePath('a', () => wakes++);
+
+    store.batch(() => {
+      store.setState('a', 1);
+      off();
+      offPath();
+    });
+
+    expect(wakes).toBe(0);
+  });
+
+  it('does not wake a listener an earlier one unsubscribed during the flush', () => {
+    const store = createStore<State>(initial());
+    let wakes = 0;
+    let off: () => void = () => {};
+    store.subscribe(() => off());
+    off = store.subscribePath('a', () => wakes++);
+
+    store.batch(() => store.setState('a', 1));
+
+    expect(wakes).toBe(0);
+  });
+
+  it('still wakes a listener that keeps one of its two subscriptions', () => {
+    const store = createStore<State>(initial());
+    let wakes = 0;
+    const listener = () => wakes++;
+    const offA = store.subscribePath('a', listener);
+    store.subscribePath('b', listener);
+
+    store.batch(() => {
+      store.setState('a', 1);
+      store.setState('b', 1);
+      offA();
+    });
+
+    expect(wakes).toBe(1);
+  });
+
+  it('wakes nobody when the store is destroyed inside the batch', () => {
+    const store = createStore<State>(initial());
+    let wakes = 0;
+    store.subscribe(() => wakes++);
+    store.subscribePath('a', () => wakes++);
+
+    store.batch(() => {
+      store.setState('a', 1);
+      store.destroy?.();
+    });
+
+    expect(wakes).toBe(0);
+  });
+
+  it('leaves the lists clean, so later writes wake each listener once', () => {
+    const store = createStore<State>(initial());
+    let wakes = 0;
+    const off = store.subscribe(() => {});
+    store.subscribe(() => wakes++);
+
+    store.batch(() => {
+      store.setState('a', 1);
+      off();
+    });
+    store.setState('a', 2);
+
+    expect(wakes).toBe(2);
+  });
+});

@@ -17,7 +17,7 @@ The **package root is the framework-agnostic core** (zero React). Framework bind
 | `@plitzi/nexus/react` | React bindings — `StoreProvider`, `createStoreHook`, `useStore`, `useStoreHistory`, `useEntity`, `useAsync`, `useDerived`, … |
 | `@plitzi/nexus/vue` | Vue 3 bindings — `provideStore`, `useStore` (writable ref), `useStoreValue`, `useEntity`, `useStoreHistory`, … |
 | `@plitzi/nexus/next` | Next.js App Router helpers (`bindServerAction`). |
-| `@plitzi/nexus/rsc` | Server Component → Client handoff markers (`createServerSnapshot`, `isServerSnapshot`, `stripServerFlag`). Also re-exported from the root. |
+| `@plitzi/nexus/rsc` | Server Component → Client handoff markers (`createServerSnapshot`, `isServerSnapshot`, `stripServerFlag`). The first two are also re-exported from the root. |
 
 Any other framework works by talking to the root directly (`store.subscribe` / `store.getState`) — see the Svelte
 [example](./examples/svelte). For Astro, see [docs/integrations/astro.md](./docs/integrations/astro.md).
@@ -53,10 +53,10 @@ store.get();                            // entire state
 store.set('user.name', 'Ada');          // typed dot-path write
 store.set('count', n => n + 1);         // updater form
 store.set('user.name', undefined, { unmount: true }); // DELETE the key (see "Removing a path")
-const off = store.watch('user.name', name => render(name)); // fires only for this path
+const off = store.watch('user.name', () => render(store.get('user.name'))); // fires only for this path
 ```
 
-Every write takes an optional third argument, `SetStateOptions = { canPropagate?; unmount?; raw? }` — see [Removing a path](#removing-a-path-unmount) and [Storing a function](#storing-a-function-raw). To freeze paths against writes, see [Read-only paths](#read-only-paths).
+Every write takes an optional third argument, `SetStateOptions = { canPropagate?; unmount?; raw?; ttl? }` — see [Removing a path](#removing-a-path-unmount) and [Storing a function](#storing-a-function-raw). To freeze paths against writes, see [Read-only paths](#read-only-paths).
 
 ## What each piece is for
 
@@ -441,7 +441,7 @@ setFlat(undefined, flatObj);        // replaces schema.flat
 
 ## Removing a path (`unmount`)
 
-Every write takes an optional third argument: `SetStateOptions = { canPropagate?; unmount?; raw? }`. `canPropagate: false` commits silently (no subscriber wakes); `unmount: true` **deletes** the key at `path` instead of writing `undefined`, so the path leaves no dead entry — an object key or array slot that would otherwise linger as `undefined`; `raw: true` stores a **function as a value** (see [Storing a function](#storing-a-function-raw)).
+Every write takes an optional third argument: `SetStateOptions = { canPropagate?; unmount?; raw?; ttl? }`. `canPropagate: false` commits silently (no subscriber wakes); `unmount: true` **deletes** the key at `path` instead of writing `undefined`, so the path leaves no dead entry — an object key or array slot that would otherwise linger as `undefined`; `raw: true` stores a **function as a value** (see [Storing a function](#storing-a-function-raw)); `ttl` says how many milliseconds the value stays current (`store.isStale(path)`, `store.getFreshness(path)`).
 
 Reach for it whenever you register/unregister things under a dynamic key (a source registry, a per-id cache) and don't want `Object.keys` / `Object.values` to see stale `undefined` holes.
 
@@ -515,7 +515,8 @@ const { useStore, useStoreSync, useStoreGetter, useStoreSetter } = createStoreHo
 **What it's for:** a value *computed* from store paths — totals, filtered lists, formatted strings. It computes once, memoizes, and only wakes subscribers when the **result** changes (a dependency edit that doesn't affect the output costs nothing downstream). Think reselect / Jotai derived atoms / MobX `computed`, shared across every consumer instead of recomputed per component.
 
 ```ts
-import { createDerived, useDerived } from '@plitzi/nexus';
+import { createDerived } from '@plitzi/nexus';
+import { useDerived } from '@plitzi/nexus/react';
 
 const total = createDerived(
   store,
@@ -574,7 +575,7 @@ Ops: `addOne/addMany` (ignore existing), `setOne/setMany/setAll` (replace), `upd
 ```ts
 import { createEntityStore } from '@plitzi/nexus';
 
-const todos = createEntityStore<Todo>({ selectId: t => t.id });
+const todos = createEntityStore<Todo>([], { selectId: t => t.id }); // initial entities, then options
 
 todos.setMany([a, b, c]);
 todos.updateOne('a', { done: true });
@@ -788,7 +789,7 @@ function ChangesPanel() {
 Records an action log you can undo / redo / jump through. Enable it by adding `historyMiddleware()` to the store; read it reactively with `useStoreHistory`, or imperatively with `getStoreHistory(store)` (which returns the handle the middleware registered, or `undefined` when it isn't enabled). Without the middleware, `useStoreHistory` returns an empty, no-op view.
 
 ```tsx
-import { useStoreHistory } from '@plitzi/nexus';
+import { useStoreHistory } from '@plitzi/nexus/react';
 
 function HistoryPanel() {
   const { entries, index, canUndo, canRedo, undo, redo, travelTo } = useStoreHistory<State>();
@@ -807,7 +808,7 @@ function HistoryPanel() {
 }
 ```
 
-`<StoreProvider history>` (or `history="schema"` to scope it to a subtree) starts recording from mount.
+`<StoreProvider middlewares={[historyMiddleware()]}>` starts recording from mount; `historyMiddleware({ path: 'schema' })` scopes it to a subtree.
 
 ## DevTools integration
 
@@ -884,7 +885,7 @@ Wrap server-fetched data with `createServerSnapshot` to mark it as coming from t
 
 ```tsx
 // app/page.tsx — Server Component (App Router)
-import { StoreProvider } from '@plitzi/nexus';
+import { StoreProvider } from '@plitzi/nexus/react';
 import { createServerSnapshot } from '@plitzi/nexus/rsc';
 
 export default async function Page() {
@@ -919,14 +920,15 @@ The SSR flag is a non-enumerable Symbol — invisible in spread/JSON. Using `cre
 | `isServerSnapshot` | Check if a value has the SSR flag |
 | `stripServerFlag` | Remove the SSR flag from a value |
 
-Import from `@plitzi/nexus/rsc` or from the main entry.
+Import from `@plitzi/nexus/rsc`; `createServerSnapshot` and `isServerSnapshot` are also on the main entry.
 
 ### App Router — full pattern
 
 ```tsx
 // app/providers.tsx
 'use client';
-import { StoreProvider, createServerSnapshot } from '@plitzi/nexus';
+import { createServerSnapshot } from '@plitzi/nexus';
+import { StoreProvider } from '@plitzi/nexus/react';
 import type { ReactNode } from 'react';
 
 type AppState = {
@@ -973,7 +975,7 @@ export default async function DashboardPage() {
 
 // app/dashboard/DashboardClient.tsx — Client Component
 'use client';
-import { useStoreSync, createStoreHook } from '@plitzi/nexus';
+import { useStoreSync, createStoreHook } from '@plitzi/nexus/react';
 
 type State = { posts: Array<{ id: string; title: string }> };
 const { useStore } = createStoreHook<State>();
@@ -995,7 +997,7 @@ export function DashboardClient({ posts }: { posts: State['posts'] }) {
 
 ```tsx
 // pages/dashboard.tsx
-import { createStoreHook, StoreProvider } from '@plitzi/nexus';
+import { createStoreHook, StoreProvider } from '@plitzi/nexus/react';
 import type { InferGetServerSidePropsType } from 'next';
 
 type State = { count: number; user: { name: string } };
@@ -1033,7 +1035,7 @@ with automatic revalidation:
 
 ```tsx
 'use client';
-import { useStore } from '@plitzi/nexus';
+import { useStore } from '@plitzi/nexus/react';
 import { bindServerAction } from '@plitzi/nexus/next';
 
 function Likes({ store, updateLikes }: { store: StoreApi<State>; updateLikes: ServerAction }) {
@@ -1061,10 +1063,11 @@ or read-only with `useStoreValue`.
 ```vue
 <!-- App.vue -->
 <script setup lang="ts">
+import { createStore } from '@plitzi/nexus';
 import { provideStore } from '@plitzi/nexus/vue';
 
 type State = { count: number; user: { name: string } };
-provideStore<State>({ count: 0, user: { name: 'Ada' } });
+provideStore(createStore<State>({ count: 0, user: { name: 'Ada' } }));
 </script>
 
 <!-- Counter.vue -->
@@ -1113,7 +1116,7 @@ All types live in `src/types/StoreTypes.ts`:
 | `EntityAdapter<T>` | CRUD updaters + selectors from `createEntityAdapter` |
 | `EntityUpdater<T>` | `(map) => map` — an immutable entity-map update for `setState` |
 | `SetState<T>` | Full `setState` overload signature |
-| `SetStateOptions` | `{ canPropagate?, unmount?, raw? }` — third argument to every write |
+| `SetStateOptions` | `{ canPropagate?, unmount?, raw?, ttl? }` — third argument to every write |
 | `UseStoreOptions` | Options for `useStore` (mode, enabled, equalityFn, transformer, store, storeId) |
 | `UseStoreMultiOptions` | Options for multi-path `useStore` |
 | `UseStoreSyncOptions` | Options for `useStoreSync` (mode, enabled, syncStrategy, raw) |

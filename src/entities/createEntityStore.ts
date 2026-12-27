@@ -1,4 +1,4 @@
-import Subscribers from '../createStore/helpers/Subscribers';
+import Subscribers, { FirstFailure } from '../createStore/helpers/Subscribers';
 
 import type { EntityId } from './createEntityAdapter';
 
@@ -7,7 +7,7 @@ export type EntityChangeListener = () => void;
 export type EntityStoreOptions<T> = {
   // How to read an entity's id. Defaults to `entity.id`.
   selectId?: (entity: T) => EntityId;
-  // Orders `getAll`/`getIds`. Omit to keep insertion order.
+  // Orders `getAll`. Omit to keep insertion order, which `getIds` keeps either way.
   sortComparer?: (a: T, b: T) => number;
 };
 
@@ -110,12 +110,18 @@ export function createEntityStore<T>(
       return;
     }
 
-    wake(idListeners.get(key));
-    if (idSetChanged) {
-      wake(idsListeners);
+    // Each group is told even when one before it throws.
+    try {
+      wake(idListeners.get(key));
+    } finally {
+      try {
+        if (idSetChanged) {
+          wake(idsListeners);
+        }
+      } finally {
+        wake(allListeners);
+      }
     }
-
-    wake(allListeners);
   };
 
   const flush = (): void => {
@@ -126,17 +132,20 @@ export function createEntityStore<T>(
     pendingIdsChanged = false;
     pendingAny = false;
 
+    const failure = new FirstFailure();
     for (const key of ids) {
-      wake(idListeners.get(key));
+      failure.run(() => wake(idListeners.get(key)));
     }
 
     if (idsChanged) {
-      wake(idsListeners);
+      failure.run(() => wake(idsListeners));
     }
 
     if (any) {
-      wake(allListeners);
+      failure.run(() => wake(allListeners));
     }
+
+    failure.raise();
   };
 
   const batch = (fn: () => void): void => {

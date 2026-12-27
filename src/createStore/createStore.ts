@@ -9,7 +9,7 @@ import { forwardParentChanges } from './helpers/forwardParentChanges';
 import FreshnessRegistry from './helpers/FreshnessRegistry';
 import PathTrie from './helpers/PathTrie';
 import { createScopeClaims } from './helpers/scopeCollisions';
-import Subscribers from './helpers/Subscribers';
+import Subscribers, { FirstFailure } from './helpers/Subscribers';
 
 import type {
   ChangeListener,
@@ -63,6 +63,9 @@ function createStore<TState extends object>(
   // signal. Because every snapshot is a distinct clone, mutating `state` in place can't corrupt one a consumer holds.
   let state = {} as TState;
   let ownSnapshot: TState | undefined;
+  // Whether `state` is an object somebody else was given — a change's `next`, what an updater took or returned — so it is
+  // copied before the next in-place write (`takeOwnState`).
+  let shared = false;
   const listeners = new Subscribers<Listener>();
   const changeListeners = new Subscribers<ChangeListener<TState>>();
   const pathListeners = new PathTrie();
@@ -81,6 +84,8 @@ function createStore<TState extends object>(
   const hydrateHandlers: Array<() => void> = [];
   // Middlewares' `onDestroy`, run by `destroy()`: what one put off — a gathered write — is done before the store goes.
   const destroyHandlers: Array<() => void> = [];
+  // Middlewares' `onChange`, which `destroy()` unsubscribes with the rest: kept for `reconnect()` to subscribe again.
+  const middlewareObservers: ChangeListener<TState>[] = [];
   const parent = storeOptions?.parent;
   const scopeId = ++scopeIdSeq;
 
@@ -137,24 +142,37 @@ function createStore<TState extends object>(
     invalidateUnsub = parent.subscribeInvalidate?.(onSilentAncestorChange);
   }
 
+  // Before every in-place write: the object is the store's alone, and nothing answers from what it held.
+  const takeOwnState = (): Record<string, unknown> => {
+    if (shared) {
+      state = { ...state };
+      shared = false;
+    }
+
+    ownSnapshot = undefined;
+    invalidateReads();
+
+    return state as Record<string, unknown>;
+  };
+
   const { setState, batch } = createSetState<TState>({
     getOwnState,
     getOwnSnapshot,
-    setOwnState: next => {
+    setOwnState: (next, isShared = true) => {
       state = next;
+      shared = isShared;
       ownSnapshot = undefined;
       invalidateReads();
     },
+    shareOwnState: () => {
+      shared = true;
+    },
     mutateOwnKey: (key, value) => {
-      (state as Record<string, unknown>)[key] = value;
-      invalidateReads();
-      ownSnapshot = undefined;
+      takeOwnState()[key] = value;
     },
     deleteOwnKey: key => {
       // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete (state as Record<string, unknown>)[key];
-      invalidateReads();
-      ownSnapshot = undefined;
+      delete takeOwnState()[key];
     },
     parent,
     listeners,
@@ -241,24 +259,32 @@ function createStore<TState extends object>(
   };
 
   state = (typeof initializer === 'function' ? initializer(setState, getState) : initializer) as TState;
+  // A frozen or sealed one cannot be written in place at all. Any other is taken as it is: copying it would cost every
+  // store a copy of its state.
+  shared = !Object.isExtensible(state);
 
   // `reconnect` re-attaches after the destroy → remount cycle React StrictMode simulates: it re-evaluates
   // interest (remounted consumers re-subscribe and drive attachment) and re-establishes the invalidation
   // subscription that `destroy()` tore down.
   const reconnect = () => {
-    destroyed = false;
     if (parent) {
       invalidateUnsub?.();
       invalidateUnsub = parent.subscribeInvalidate?.(onSilentAncestorChange);
+    }
+
+    // Consumers subscribe again when they mount again; a middleware is set up once, so the store does it for them.
+    if (destroyed) {
+      destroyed = false;
+      middlewareObservers.forEach(subscribeChange);
     }
 
     syncAttachment();
   };
 
   const destroy = () => {
-    for (let i = 0, n = destroyHandlers.length; i < n; i++) {
-      destroyHandlers[i]();
-    }
+    // A handler that throws must not keep the store attached: the first failure is raised once it is torn down.
+    const failure = new FirstFailure();
+    destroyHandlers.forEach(handler => failure.run(handler));
 
     destroyed = true;
     detach();
@@ -273,6 +299,8 @@ function createStore<TState extends object>(
     if (isDev && parent) {
       (parent as WithScopeClaims).scopeClaims?.releaseScope(scopeId);
     }
+
+    failure.raise();
   };
 
   // A scope holds only the records of the writes it committed; the rest were delegated, and live with the parent.
@@ -389,6 +417,7 @@ function createStore<TState extends object>(
       }
 
       if (handlers?.onChange) {
+        middlewareObservers.push(handlers.onChange);
         subscribeChange(handlers.onChange);
       }
 

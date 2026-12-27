@@ -8,7 +8,7 @@ import { createStoreHook } from './react';
 import { makeSingleSnapshot } from './react/hooks/shared';
 import StoreProvider from './react/StoreProvider';
 
-import type { StoreApiInternal } from './types';
+import type { StoreApiInternal, StoreMiddleware } from './types';
 import type { ReactNode } from 'react';
 import type { MockInstance } from 'vitest';
 
@@ -445,5 +445,84 @@ describe('scoped store: referential stability when detached', () => {
 
       expect(hasInfiniteLoopWarning).toBe(false);
     });
+  });
+});
+
+describe('scoped store: values that are not plain objects', () => {
+  type Values = { value: unknown };
+
+  it('hands back the own Date, Map or Set whole instead of merging it with the one above', () => {
+    const pairs: [unknown, unknown][] = [
+      [new Date(1), new Date(2)],
+      [new Map([['a', 1]]), new Map([['b', 2]])],
+      [new Set([1]), new Set([2])],
+      [/a/, /b/]
+    ];
+
+    for (const [above, own] of pairs) {
+      const child = createStore<Values>({ value: own }, { parent: createStore<Values>({ value: above }) });
+
+      expect(child.getPath('value')).toBe(own);
+      expect(child.getState().value).toBe(own);
+    }
+  });
+
+  it('still merges plain objects, prototype-less ones and instances of a class', () => {
+    class Point {
+      constructor(readonly x: number) {}
+    }
+    const bare = Object.assign(Object.create(null) as object, { y: 2 });
+
+    for (const own of [{ y: 2 }, bare]) {
+      const child = createStore<Values>({ value: own }, { parent: createStore<Values>({ value: { x: 1 } }) });
+
+      expect(child.getPath('value')).toEqual({ x: 1, y: 2 });
+    }
+
+    const child = createStore<Values>({ value: { y: 2 } }, { parent: createStore<Values>({ value: new Point(1) }) });
+    expect(child.getPath('value')).toEqual({ x: 1, y: 2 });
+  });
+});
+
+describe('scoped store: destroy and reconnect with middlewares', () => {
+  type Local = { shared: number; own: number };
+
+  it('tears the scope down even when a middleware throws from onDestroy, and re-raises it', () => {
+    const parent = createStore<Local>({ shared: 0, own: 0 });
+    const failing: StoreMiddleware<Local> = () => ({
+      onDestroy: () => {
+        throw new Error('onDestroy blew up');
+      }
+    });
+    const flushed = vi.fn();
+    const child = createStore<Local>({ own: 1 }, { parent, middlewares: [failing, () => ({ onDestroy: flushed })] });
+    const listener = vi.fn();
+    child.subscribe(listener);
+
+    expect(() => child.destroy?.()).toThrow('onDestroy blew up');
+    parent.setState('shared', 1);
+
+    expect(flushed).toHaveBeenCalledTimes(1);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('gives its middlewares back their changes, once each, when it reconnects', () => {
+    const parent = createStore<Local>({ shared: 0, own: 0 });
+    const paths: (string | undefined)[] = [];
+    const observer: StoreMiddleware<Local> = () => ({ onChange: ({ path }) => paths.push(path) });
+    const child = createStore<Local>({ own: 1 }, { parent, middlewares: [observer] });
+
+    child.reconnect?.(); // a first mount: nothing was torn down
+    child.setState('own', 2);
+    expect(paths).toEqual(['own']);
+
+    child.destroy?.();
+    child.setState('own', 3);
+    expect(paths).toEqual(['own']);
+
+    child.reconnect?.();
+    child.setState('own', 4);
+    parent.setState('shared', 1);
+    expect(paths).toEqual(['own', 'own', 'shared']);
   });
 });

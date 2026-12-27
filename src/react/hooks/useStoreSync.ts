@@ -18,6 +18,13 @@ import type {
 
 export type { UseStoreSyncOptions, UseStoreSyncMultiOptions };
 
+/** Where a value was last synced to. A path given as a function is resolved at each sync, so it names no path here. */
+type SyncTarget = { store: unknown; path: string | undefined };
+
+// The same value still has to be written where it has not been: at another path, or into another store.
+const hasMoved = (last: SyncTarget | undefined, store: unknown, path: string | undefined): boolean =>
+  last !== undefined && (last.store !== store || last.path !== path);
+
 function useStoreSyncMulti<TState extends object>(
   store: StoreApi<TState>,
   paths: ReadonlyArray<PathOrFn<TState>>,
@@ -32,12 +39,18 @@ function useStoreSyncMulti<TState extends object>(
   mountedRef.current = true;
 
   const lastSyncedRef = useRef<readonly unknown[] | undefined>(undefined);
+  const syncedAtRef = useRef<SyncTarget | undefined>(undefined);
 
   const shouldSync =
-    enabled && (isFirstRender || (mode === 'sync' && values.some((v, i) => !Object.is(lastSyncedRef.current?.[i], v))));
+    enabled &&
+    (isFirstRender ||
+      (mode === 'sync' &&
+        (hasMoved(syncedAtRef.current, store, pathsKey) ||
+          values.some((v, i) => !Object.is(lastSyncedRef.current?.[i], v)))));
 
   const runSync = (canPropagate = true) => {
     lastSyncedRef.current = values;
+    syncedAtRef.current = { store, path: pathsKey };
     // One wake pass for the whole multi-path sync instead of one per path.
     store.batch(() => {
       paths.forEach((p, i) => {
@@ -64,7 +77,7 @@ function useStoreSyncMulti<TState extends object>(
       if (shouldSync && !isFirstRender) {
         runSync();
       }
-    }, [shouldSync, values, pathsKey]);
+    }, [shouldSync, values, pathsKey, store]);
   }
 }
 
@@ -87,16 +100,22 @@ function useStoreSyncSingle<TState extends object, P extends PathOf<TState>>(
   } = options;
 
   const lastSyncedRef = useRef<typeof value | undefined>(undefined);
+  const syncedAtRef = useRef<SyncTarget | undefined>(undefined);
+  const target = typeof path === 'string' ? path : undefined;
   const mountedRef = useRef(false);
   const isFirstRender = !mountedRef.current;
   mountedRef.current = true;
 
   const lastSynced = lastSyncedRef.current;
   const shouldSync =
-    enabled && (isFirstRender || (mode === 'sync' && (lastSynced === undefined || !equalityFn(lastSynced, value))));
+    enabled &&
+    (isFirstRender ||
+      (mode === 'sync' &&
+        (lastSynced === undefined || hasMoved(syncedAtRef.current, store, target) || !equalityFn(lastSynced, value))));
 
   const runSync = (canPropagate = true) => {
     lastSyncedRef.current = value;
+    syncedAtRef.current = { store, path: target };
     if (isFullState) {
       store.setState(undefined, prev => ({ ...prev, ...value }), {
         canPropagate
@@ -127,7 +146,7 @@ function useStoreSyncSingle<TState extends object, P extends PathOf<TState>>(
       if (shouldSync && !isFirstRender) {
         runSync();
       }
-    }, [shouldSync, value, path]);
+    }, [shouldSync, value, path, store]);
   }
 }
 

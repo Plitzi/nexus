@@ -1,5 +1,57 @@
 # @plitzi/nexus
 
+## Unreleased
+
+### Fixed
+
+Each has a regression test that fails on 1.5.1. All were there since the first versions unless another is named.
+
+- **An object the store handed out is no longer written into.** A write to a top-level key changes the live state in
+  place, and that object could be one a change listener had been given as `next`, or one a whole-state updater had
+  taken or returned: undoing and then writing a key rewrote the history entry it had gone back to. Such an object is
+  now copied before the first in-place write, and a frozen initial state is accepted instead of throwing on the first
+  write. An initial state that is not frozen is still taken as it is
+  (`src/createStore/stateOwnership.test.ts`, `src/middleware/historyMiddlewareEdge.test.ts`).
+- **A write made while another is being resolved is kept.** What a `beforeChange` handler or an updater wrote elsewhere
+  was lost when the outer write was to a nested path (`src/createStore/stateOwnership.test.ts`).
+- **A listener that unsubscribes and subscribes again while it is notified is called once**, not for ever: path
+  subscriptions, scoped stores, `createDerived` / `createAsync`, history and the dev store registry
+  (`src/createStore/notifySafety.test.ts`, `src/helpers/helpers.test.ts`, `src/devStoreRegistry.test.ts`).
+- **Unsubscribing twice removes one subscription.** The second call removed another one of the same function.
+- **`batch` does not wake who unsubscribed before its flush**, or during it, or who listened to a store destroyed
+  inside the batch (`src/createStore/batch.test.ts`).
+- **A listener that throws no longer keeps the change from the others** when no middleware has an `onError`: the first
+  error is raised as before, once everyone was told. Entity stores and freshness listeners (1.2.0) likewise; one of the
+  latter also lost the write it was told about (`src/createStore/notifySafety.test.ts`,
+  `src/entities/entityStore.test.tsx`, `src/ttl.test.ts`).
+- **A scoped store read from inside a listener of its parent answers with the committed value**, also when nobody
+  subscribes to the scope; it stayed on the old one for good when a listener of the parent threw.
+- **`destroy()` finishes when a middleware's `onDestroy` throws** (since 1.5.0), then raises the error; and
+  **`reconnect()` gives the middlewares their `onChange` back**, which a live scope lost for good to StrictMode's
+  remount (`src/scopedStoreGetPath.test.ts`, `src/scopedStoreStrictMode.test.tsx`).
+- **A `Date`, `Map`, `Set` or any object with a tag of its own is a value in a scope chain**, not an object to merge:
+  a scope shadowing its parent's read `{}`.
+- **`createDerived` names no changed path when several changed since it last ran.** It named the last one, so an
+  incremental compute left the others out (`src/derived/derived.test.ts`).
+- **`createAsync` reaches `success` when the store does not take the result** — an interceptor cancelled it — instead of
+  staying `pending` (`src/async/async.test.ts`).
+- **`useStoreSync` writes to the new place when its path or its store changes** and the value does not
+  (`src/react/hooks/useStoreSync.test.tsx`).
+- **History goes on recording after a subscriber threw during an undo.** It took every later change for its own.
+- **`setByPath` writes the key it is given**: `'007'` went to `7` and `'1e3'` to `1000`, where `getByPath` does not look.
+- **A nested write through a string replaces it** in the compiled writer as in the recursive one, instead of spreading
+  its characters into the new object (`src/createStore/helpers/writeByPathEdge.test.ts`).
+- **An array path is refused a `__proto__` segment** as a string one is (`src/security.test.ts`).
+- **A path nobody listens to any more is forgotten.** Its nodes stayed in the subscription index for the store's life
+  (`src/createStore/helpers/PathTrie.test.ts`).
+- **README examples that did not match the code**: import roots, `store.watch`, `createEntityStore`, `provideStore`,
+  history on a provider, `ttl` in `SetStateOptions`.
+
+### Changed
+
+- **Development dependencies updated** within their ranges, for the advisories against `cross-spawn`, `tar` and
+  `minimatch`, and the website's against Vite and what it brings. Nothing a consumer installs.
+
 ## 1.5.1
 
 ### Fixed

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 
 import { createAsync } from './createAsync';
 import createStore from '../createStore/createStore';
+import { CANCEL } from '../types';
 
 type State = { value: number; label: string };
 const initial = (): State => ({ value: 0, label: 'idle' });
@@ -280,5 +281,19 @@ describe('createAsync, abortable', () => {
     } finally {
       globalThis.AbortController = Native;
     }
+  });
+});
+
+describe('createAsync — a result the store does not take', () => {
+  it('reports success when an interceptor cancels the write', async () => {
+    const store = createStore<State>(initial(), { middlewares: [() => ({ beforeChange: () => CANCEL })] });
+    const resource = createAsync(store, 'value', () => Promise.resolve(42));
+    const statuses: string[] = [];
+    resource.subscribe(() => statuses.push(resource.get().status));
+
+    await resource.run();
+
+    expect(statuses).toEqual(['pending', 'success']);
+    expect(resource.get()).toMatchObject({ status: 'success', data: 0, isLoading: false });
   });
 });

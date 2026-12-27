@@ -3,6 +3,27 @@ export type AnyListener = (...args: never[]) => void;
 // A removed-while-notifying slot. Calling it is a harmless no-op, so the notify loop never has to branch.
 const TOMBSTONE: AnyListener = () => {};
 
+// The first failure nobody took, held so that everyone is told of a change before it is raised.
+export class FirstFailure {
+  private held: { error: unknown } | undefined;
+
+  run(fn: () => void): void {
+    try {
+      fn();
+    } catch (error) {
+      this.held ??= { error };
+    }
+  }
+
+  raise(): void {
+    const { held } = this;
+    if (held) {
+      this.held = undefined;
+      throw held.error;
+    }
+  }
+}
+
 // A listener list that is safe to mutate from inside its own notification. A removal during an active notify can't
 // be a swap-pop (that reorders the array the loop is walking, skipping or double-calling a sibling); instead the
 // slot is tombstoned and the array is compacted once the outermost notify ends. Outside a notify, removal is a plain
@@ -18,8 +39,15 @@ class Subscribers<F extends AnyListener> {
 
   add(listener: F): () => void {
     this.items.push(listener);
+    // Once only: a second call would remove another subscription of the same function.
+    let subscribed = true;
 
-    return () => this.remove(listener);
+    return () => {
+      if (subscribed) {
+        subscribed = false;
+        this.remove(listener);
+      }
+    };
   }
 
   remove(listener: F): void {

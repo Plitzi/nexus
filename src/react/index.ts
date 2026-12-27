@@ -1,5 +1,5 @@
-// React integration for Nexus. The agnostic core lives in `@plitzi/nexus/core`; everything here binds it to React
-// (Context, Provider, hooks). Also available as `@plitzi/nexus/react`.
+// React integration for Nexus, published as `@plitzi/nexus/react`: binds the agnostic core — the package root — to React
+// (Context, Provider, hooks).
 
 export { default as StoreProvider, StoreContext, StoreRegistryContext } from './StoreProvider';
 export { default as DevStoreScopeContext } from './DevStoreScopeContext';

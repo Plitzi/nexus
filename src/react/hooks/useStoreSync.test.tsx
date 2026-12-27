@@ -334,3 +334,49 @@ describe('useStoreSync: driven by React local state', () => {
     expect(store.getState().count).toBe(10);
   });
 });
+
+describe('useStoreSync: where it syncs to changes', () => {
+  it('writes the same value at the new path, single and multiple', () => {
+    const store = createStore<{ open: Record<string, boolean> }>({ open: {} });
+    let id = 'a';
+    const { rerender } = renderHook(() => {
+      useStoreSync(`open.${id}` as never, true as never, { store: store as never });
+      useStoreSync([`open.${id}-multi`] as never, [true] as never, { store: store as never });
+    });
+
+    id = 'b';
+    rerender();
+
+    expect(store.getState().open).toEqual({ a: true, 'a-multi': true, b: true, 'b-multi': true });
+  });
+
+  it('writes the same value into the new store', () => {
+    const first = makeStore();
+    const second = makeStore();
+    let store = first;
+    const { rerender } = renderHook(() => {
+      useStoreSync('count', 7, { store });
+      useStoreSync(['user.name'], ['Zoe'], { store });
+    });
+
+    store = second;
+    rerender();
+
+    expect(second.getState().count).toBe(7);
+    expect(second.getState().user.name).toBe('Zoe');
+  });
+
+  it('stays put in `mount` mode and while disabled', () => {
+    const store = createStore<{ open: Record<string, boolean> }>({ open: {} });
+    let id = 'a';
+    const { rerender } = renderHook(() => {
+      useStoreSync(`open.${id}` as never, true as never, { store: store as never, mode: 'mount' });
+      useStoreSync(`open.${id}-off` as never, true as never, { store: store as never, enabled: false });
+    });
+
+    id = 'b';
+    rerender();
+
+    expect(store.getState().open).toEqual({ a: true });
+  });
+});

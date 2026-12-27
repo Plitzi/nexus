@@ -64,6 +64,8 @@ const compile = (segments: readonly string[]): CompiledWriter => {
   for (let i = 0; i < len - 1; i++) {
     const parent = i === 0 ? 'o' : `_${i - 1}`;
     body += `var _${i}=${parent}==null?void 0:${parent}${access(segments[i])};\n`;
+    // As the recursive writer: a primitive holds nothing to read or keep. A string would spread its characters.
+    body += `if(typeof _${i}!=="object")_${i}=void 0;\n`;
   }
 
   const leafParent = len > 1 ? `_${len - 2}` : 'o';

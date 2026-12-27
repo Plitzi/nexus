@@ -387,3 +387,42 @@ describe('watchFreshness', () => {
     expect(store.getFreshnessRecords()).not.toBe(first);
   });
 });
+
+describe('a freshness listener that throws, with nobody to report it to', () => {
+  it('does not lose the write, the other listeners or the records the write replaced', () => {
+    const store = createStore<State>({ id: 's', p: { a: { x: 1 }, b: 1 } });
+    store.setState('p.a', { x: 2 }, { ttl: 500 });
+    store.setState('p.b', 2, { ttl: 500 });
+    const heard = vi.fn();
+    const stop = store.watchFreshness(() => {
+      throw new Error('boom');
+    });
+    store.watchFreshness(heard);
+
+    expect(() => store.setState('p', { b: 3 })).toThrow('boom');
+
+    expect(store.getState().p).toEqual({ b: 3 });
+    expect(heard.mock.calls.map(([event]) => (event as { path: string }).path)).toEqual(['p.a', 'p.b']);
+    expect(store.getFreshnessRecords()).toEqual({});
+    stop();
+    expect(() => store.setState('a', 1, { ttl: 500 })).not.toThrow();
+  });
+
+  it('goes on announcing the records that run out later', () => {
+    const store = createStore<State>({ id: 's' });
+    store.setState('a', 1, { ttl: 100 });
+    store.setState('local', 1, { ttl: 200 });
+    const elapsed: string[] = [];
+    store.watchFreshness(event => {
+      elapsed.push(event.path);
+      if (event.path === 'a') {
+        throw new Error('boom');
+      }
+    });
+
+    expect(() => vi.advanceTimersByTime(100)).toThrow('boom');
+    vi.advanceTimersByTime(100);
+
+    expect(elapsed).toEqual(['a', 'local']);
+  });
+});

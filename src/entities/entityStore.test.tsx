@@ -273,3 +273,32 @@ describe('createEntityStore — destroy', () => {
     expect(onA).not.toHaveBeenCalled();
   });
 });
+
+describe('createEntityStore — a throwing listener', () => {
+  it('does not keep the change from the other watchers, single write or batch', () => {
+    const store = createEntityStore<Item>(seed());
+    const onB = vi.fn();
+    const onIds = vi.fn();
+    const onAll = vi.fn();
+    store.subscribeOne('a', () => {
+      throw new Error('row blew up');
+    });
+    store.subscribeOne('b', onB);
+    store.subscribeIds(onIds);
+    store.subscribeAll(onAll);
+
+    expect(() => store.removeOne('a')).toThrow('row blew up');
+    expect(onIds).toHaveBeenCalledTimes(1);
+    expect(onAll).toHaveBeenCalledTimes(1);
+
+    expect(() =>
+      store.setMany([
+        { id: 'a', value: 5 },
+        { id: 'b', value: 6 }
+      ])
+    ).toThrow('row blew up');
+    expect(onB).toHaveBeenCalledTimes(1);
+    expect(onIds).toHaveBeenCalledTimes(2);
+    expect(onAll).toHaveBeenCalledTimes(2);
+  });
+});

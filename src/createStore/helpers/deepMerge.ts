@@ -1,5 +1,10 @@
+// A `Date`, a `Map`, a DOM node… holds its value outside its own keys, so spreading or merging one leaves an empty
+// object: those are values, handed over whole. An instance of a class without a tag of its own is still merged by its
+// keys. The prototype answers for nearly everything; the tag is read only past it (another realm's objects included).
 export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
+  typeof value === 'object' &&
+  value !== null &&
+  (Object.getPrototypeOf(value) === Object.prototype || Object.prototype.toString.call(value) === '[object Object]');
 
 // Overlays `override` onto `base`, recursing into plain objects so the scope chain can combine values at any depth
 // without one side clobbering the other. Untouched subtrees keep their reference.

@@ -56,41 +56,39 @@ class PathTrie {
       }
     }
 
-    subs.add(listener);
+    const unsubscribe = subs.add(listener);
 
-    return () => this.remove(path, subs, listener, segments);
+    return () => {
+      unsubscribe();
+      if (subs.length === 0 && this.direct.get(path) === subs) {
+        this.forget(path, segments);
+      }
+    };
   }
 
-  private remove(path: string, subs: Subscribers<Listener>, listener: Listener, segments: readonly string[]): void {
-    if (this.direct.get(path) !== subs) {
-      return;
-    }
-
-    subs.remove(listener);
-    if (subs.length > 0) {
-      return;
-    }
-
+  // Drops a path nobody listens to any more from every index.
+  private forget(path: string, segments: readonly string[]): void {
     this.direct.delete(path);
     this.size--;
 
-    // Clean up trie leaf — detach subscribers without pruning child branches (other paths may share them).
+    // The trie: its subscribers, then the nodes no other path goes through — a path subscribed to once (an id that is
+    // gone) is not held for the store's life.
+    const parents: TrieNode[] = [];
     let node = this.root;
     for (const seg of segments) {
-      if (!node.children) {
-        return;
-      }
-
-      const next = node.children.get(seg);
+      const next = node.children?.get(seg);
       if (!next) {
         return;
       }
 
+      parents.push(node);
       node = next;
     }
 
-    if (node.subscribers === subs) {
-      node.subscribers = null;
+    node.subscribers = null;
+    for (let i = parents.length - 1; i >= 0 && !node.subscribers && !node.children?.size; i--) {
+      node = parents[i];
+      node.children?.delete(segments[i]);
     }
 
     // Clean up descendants index — every proper prefix loses this path.
@@ -147,18 +145,22 @@ class PathTrie {
       }
     };
 
-    if (typeof changedPath !== 'string') {
-      this.direct.forEach(wake);
-
-      return;
+    let affected: Iterable<string> | undefined = this.direct.keys();
+    if (typeof changedPath === 'string') {
+      this.walkAncestors(parsePath(changedPath), wake);
+      affected = this.descendants.get(changedPath);
     }
 
-    const segments = parsePath(changedPath);
-    this.walkAncestors(segments, wake);
-    this.descendants.get(changedPath)?.forEach(path => wake(this.direct.get(path)));
+    // Over a copy: a listener that subscribes to its path again re-inserts it, and the live collection would reach it
+    // again, for ever.
+    for (const path of [...(affected ?? [])]) {
+      wake(this.direct.get(path));
+    }
   }
 
   clear(): void {
+    // Each list as well as the index: one being walked right now must not go on to its remaining listeners.
+    this.direct.forEach(subs => subs.clear());
     this.direct.clear();
     this.descendants.clear();
     this.root.children = null;

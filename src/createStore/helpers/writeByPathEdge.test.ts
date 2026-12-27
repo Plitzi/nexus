@@ -150,3 +150,19 @@ describe('writeByPath — differential fuzz (codegen vs recursive)', () => {
     }
   });
 });
+
+describe('writeByPath — writing through a primitive', () => {
+  it('replaces it, whichever the backend', () => {
+    for (const held of ['abc', 7, true, null]) {
+      expect(writeBoth({ a: held }, 'a.b', 1)).toEqual({ a: { b: 1 } });
+      expect(writeBoth({ a: { b: held } }, 'a.b.c', 1)).toEqual({ a: { b: { c: 1 } } });
+    }
+  });
+
+  it('hands an updater no property of the string it writes through', () => {
+    const seen: unknown[] = [];
+    writeBoth({ a: 'abc' }, 'a.length', (prev: unknown) => (seen.push(prev), 1), true);
+
+    expect(seen).toEqual([undefined, undefined]);
+  });
+});

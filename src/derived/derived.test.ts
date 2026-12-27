@@ -163,3 +163,53 @@ describe('createDerived', () => {
     expect(initialPaths[1]).toBe('count');
   });
 });
+
+describe('createDerived — the changed path an incremental compute is told', () => {
+  type Values = { values: Record<string, number> };
+
+  const incrementalSum = () => {
+    const store = createStore<Values>({ values: { a: 1, b: 1 } });
+    let last: Record<string, number> | undefined;
+    let sum = 0;
+    const total = createDerived(store, ['values'], ([values], changedPath) => {
+      const key = changedPath?.split('.')[1];
+      sum =
+        last && key ? sum + values[key] - last[key] : Object.values(values).reduce((total, value) => total + value, 0);
+      last = values;
+
+      return sum;
+    });
+
+    return { store, total };
+  };
+
+  it('names no path when several changed since the last read, so nothing is left out', () => {
+    const { store, total } = incrementalSum();
+    expect(total.get()).toBe(2);
+
+    store.setState('values.a', 10);
+    store.setState('values.b', 20);
+
+    expect(total.get()).toBe(30);
+  });
+
+  it('still names a path that changed several times, and each one while somebody listens', () => {
+    const store = createStore<Values>({ values: { a: 1, b: 1 } });
+    const paths: (string | undefined)[] = [];
+    const derived = createDerived(store, ['values'], ([values], changedPath) => {
+      paths.push(changedPath);
+
+      return values;
+    });
+    derived.get();
+    store.setState('values.a', 2);
+    store.setState('values.a', 3);
+    derived.get();
+    expect(paths).toEqual([undefined, 'values.a']);
+
+    derived.subscribe(() => {});
+    store.setState('values.a', 4);
+    store.setState('values.b', 5);
+    expect(paths).toEqual([undefined, 'values.a', 'values.a', 'values.b']);
+  });
+});

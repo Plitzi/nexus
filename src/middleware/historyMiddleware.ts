@@ -98,7 +98,12 @@ function createHistoryRecorder<TState extends object>(
 
   const emit = () => {
     snapshot = buildSnapshot();
-    listeners.forEach(l => l());
+    // Over a copy: a listener that subscribes again would be reached again, for ever.
+    for (const listener of [...listeners]) {
+      if (listeners.has(listener)) {
+        listener();
+      }
+    }
   };
 
   const record: ChangeListener<TState> = ({ path: changedPath }) => {
@@ -146,15 +151,19 @@ function createHistoryRecorder<TState extends object>(
 
     const restored = entries[target].state;
     traveling = true;
-    // Function form forces a replace (object form would merge). Scoped history restores only its subtree.
-    if (rootPath) {
-      const subtree = getByPath(restored, rootPath as PathOf<TState>);
-      store.setState(rootPath as PathOf<TState>, () => subtree as never);
-    } else {
-      store.setState(undefined, () => restored);
+    try {
+      // Function form forces a replace (object form would merge). Scoped history restores only its subtree.
+      if (rootPath) {
+        const subtree = getByPath(restored, rootPath as PathOf<TState>);
+        store.setState(rootPath as PathOf<TState>, () => subtree as never);
+      } else {
+        store.setState(undefined, () => restored);
+      }
+    } finally {
+      // A subscriber that throws must not leave the history taking every later change for its own.
+      traveling = false;
     }
 
-    traveling = false;
     index = target;
     emit();
   };

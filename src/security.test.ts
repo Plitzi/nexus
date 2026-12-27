@@ -49,3 +49,13 @@ describe('security — prototype pollution', () => {
     expect((store.getState().constructor as { prototype: Record<string, unknown> }).prototype.evil).toBe(1);
   });
 });
+
+describe('security — array-form paths', () => {
+  it('rejects a `__proto__` segment in an array path as it does in a string one', () => {
+    const store = createStore<Record<string, unknown>>({ a: { b: 1 } });
+
+    expect(() => store.setState(['a', '__proto__', 'x'] as never, 9 as never)).toThrow(/__proto__/);
+
+    expect((store.getState().a as Record<string, unknown>).x).toBeUndefined();
+  });
+});

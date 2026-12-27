@@ -1,3 +1,4 @@
+import { FirstFailure } from './Subscribers';
 import getByPath from '../../helpers/getByPath';
 
 import type { FreshnessEvent, FreshnessListener, PathFreshness, PathOf } from '../../types';
@@ -20,6 +21,8 @@ class FreshnessRegistry {
   private announced = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | undefined;
   private snapshot: Readonly<Record<string, PathFreshness>> | undefined;
+  // A listener's failure nobody took (`reportError` threw it back), held until the operation it interrupted is done.
+  private failure = new FirstFailure();
 
   constructor(private readonly reportError: (error: unknown, path: string) => void) {}
 
@@ -46,7 +49,7 @@ class FreshnessRegistry {
 
   // A write replaces the subtree it lands on, so the records below it described values that are gone.
   record(path: string, ttl: number, now: number, silent: boolean): void {
-    this.drop(path, silent, false);
+    this.failure.run(() => this.drop(path, silent, false));
     const life = Math.max(0, ttl);
     const freshness = { updatedAt: now, expiresAt: now + life, ttl: life };
     this.records.set(path, freshness);
@@ -55,6 +58,8 @@ class FreshnessRegistry {
     if (!silent) {
       this.emit({ path, type: 'recorded', freshness });
     }
+
+    this.failure.raise();
   }
 
   // Forgets `path` and everything below it — the `unmount` counterpart, where the values themselves are gone.
@@ -68,6 +73,8 @@ class FreshnessRegistry {
         this.forget(key, silent);
       }
     }
+
+    this.failure.raise();
   }
 
   // Forgets every record whose value differs between two states — for a write that replaced more than one path.
@@ -78,6 +85,8 @@ class FreshnessRegistry {
         this.forget(key, silent);
       }
     }
+
+    this.failure.raise();
   }
 
   get(path: string): PathFreshness | undefined {
@@ -126,6 +135,8 @@ class FreshnessRegistry {
       }
     }
 
+    this.failure.raise();
+
     return expired;
   }
 
@@ -149,7 +160,7 @@ class FreshnessRegistry {
       try {
         listener(event);
       } catch (error) {
-        this.reportError(error, event.path);
+        this.failure.run(() => this.reportError(error, event.path));
       }
     }
   }
@@ -192,6 +203,7 @@ class FreshnessRegistry {
     }
 
     this.schedule();
+    this.failure.raise();
   }
 }
 
