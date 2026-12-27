@@ -71,6 +71,10 @@ cd website && npm run check:docs   # the website's code samples against the real
   clone; multi-segment writes stay immutable with structural sharing. Do not break either side of that invariant.
 - **The codegen writer (`new Function`) has a recursive fallback** for CSP without `unsafe-eval`; tests cover both and
   injection. Numeric segments (array indexes) always take the recursive, array-preserving writer.
+- **Who is woken, and in what order, is held by a reference** (`src/createStore/againstReference.test.ts`): random
+  programs with fixed seeds on the store and on the same rules written the slow way. A change to `createStore/` that is
+  only about speed passes it untouched; one that means to change the wakes changes the reference with it, and the
+  CHANGELOG says so. For a larger change, raise the number of programs while working on it.
 - **Unsubscribing during a notification must not skip a sibling** (`Subscribers` tombstones, then compacts).
 - **A frame or an allocation per write is paid by every write.** `Subscribers.tell` and `PathTrie.walkChanged` take what
   they pass on as an argument, not in a closure, and `setState` calls them itself: each frame between it and a listener

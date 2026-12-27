@@ -1,6 +1,6 @@
 # @plitzi/nexus
 
-## Unreleased
+## 1.5.2
 
 ### Fixed
 
@@ -65,6 +65,10 @@ Each has a regression test that fails on 1.5.1. All were there since the first v
   within its tolerance. The gate holds it with a case of its own (`subtreeReplaced`).
 - **A write takes fewer stack frames**, so a chain of listeners that write from inside one another goes about a quarter
   further before the engine stops it; on a top-level path subscription, as far as before.
+- **The store is tested against a reference**: the same rules written the slow, obvious way, every subscribed path read
+  in both states on every write. 800 random programs — a store and a scope of it, nested writes, removals, silent and
+  whole-state writes, batches, listeners that write and leave — have to wake the same listeners in the same order on
+  both. The seeds are fixed, so a failure names the program (`src/createStore/againstReference.test.ts`).
 - **Development dependencies updated** within their ranges, for the advisories against `cross-spawn`, `tar` and
   `minimatch`, and the website's against Vite and what it brings. Nothing a consumer installs.
 
