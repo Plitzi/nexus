@@ -26,6 +26,7 @@ jobs:
           node-version: 24
           cache: 'yarn'
 
+      # The manifest is in the key for its `packageManager`: another Yarn installs another tree from the same lockfile.
       - name: Cache node_modules
         id: cache-packages
         uses: actions/cache@v4
@@ -33,7 +34,7 @@ jobs:
           cache-name: cache-node-modules
         with:
           path: '**/node_modules'
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/yarn.lock') }}
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('yarn.lock', 'package.json') }}
 
       - name: Yarn Install
         if: steps.cache-packages.outputs.cache-hit != 'true'
@@ -60,7 +61,7 @@ jobs:
           cache-name: cache-node-modules
         with:
           path: '**/node_modules'
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/yarn.lock') }}
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('yarn.lock', 'package.json') }}
 
       - name: Restore Cache build
         uses: actions/cache@v4
@@ -99,7 +100,7 @@ jobs:
           cache-name: cache-node-modules
         with:
           path: '**/node_modules'
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/yarn.lock') }}
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('yarn.lock', 'package.json') }}
 
       - name: Restore Cache build
         id: cache-packages
@@ -140,7 +141,7 @@ jobs:
           cache-name: cache-node-modules
         with:
           path: '**/node_modules'
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/yarn.lock') }}
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('yarn.lock', 'package.json') }}
 
       - name: Yarn Tests
         run: yarn test
@@ -208,7 +209,7 @@ jobs:
           cache-name: cache-node-modules
         with:
           path: '**/node_modules'
-          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('**/yarn.lock') }}
+          key: ${{ runner.os }}-build-${{ env.cache-name }}-${{ secrets.CACHE_VERSION }}-${{ hashFiles('yarn.lock', 'package.json') }}
 
       - name: Restore Cache build
         id: cache-build

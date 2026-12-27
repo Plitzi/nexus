@@ -21,6 +21,7 @@
     "build:dev-watch": "vite build --mode development --watch --minify false",
     "build:prod": "vite build && node scripts/generate-exports.mjs"
   },
+  "packageManager": "yarn@4.17.0",
   "type": "module",
   "sideEffects": false,
   "devDependencies": {

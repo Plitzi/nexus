@@ -105,10 +105,13 @@ jobs:
             --only "$RUNNER_TEMP/slower.txt"
 
       # What a consumer loads per public entry, compressed, on the change and its base: built from each side's own
-      # install and measured by the head's script on both — a base from before it has its dist all the same.
+      # install and measured by the head's script on both — a base from before it has its dist all the same. A base that
+      # names no Yarn takes the head's: Corepack's own default reads no `yarn.lock` of ours, and another Vite's output
+      # would be compared as if nexus had changed.
       - name: Build both sides
         run: |
           corepack enable
+          corepack install --global "$(node -p "require('./head/package.json').packageManager")"
           for side in base head; do
             (
               cd "$side"
